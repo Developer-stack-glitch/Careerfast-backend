@@ -1,12 +1,22 @@
 const pool = require("../config/dbConfig");
 const bcrypt = require("bcrypt");
+const crypto = require("crypto");
 const xlsx = require("xlsx");
 const UserModel = require("../models/UserModel");
-const { sendBulkCandidateWelcomeEmail } = require("../models/EmailModel");
+const { sendBulkCandidateWelcomeEmail, verifyEmailTransport } = require("../models/EmailModel");
 const { parseCandidateFile } = require("../utils/candidateFileParser");
 
 const DEFAULT_CANDIDATE_PASSWORD = "CareerFast@2026";
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_JOB_TTL_MS = 60 * 60 * 1000;
+const emailJobs = new Map();
+
+const pruneExpiredEmailJobs = () => {
+  const cutoff = Date.now() - EMAIL_JOB_TTL_MS;
+  for (const [id, job] of emailJobs.entries()) {
+    if (job.createdAt < cutoff) emailJobs.delete(id);
+  }
+};
 
 const isDeliverableEmail = (email) =>
   Boolean(email && EMAIL_REGEX.test(email) && !email.endsWith("@careerfast.local"));
@@ -38,39 +48,116 @@ const buildCandidateEmailPayload = (c, { email, firstName, lastName, password = 
 };
 
 const dispatchBulkCandidateEmails = (emailQueue) => {
-  if (!Array.isArray(emailQueue) || emailQueue.length === 0) return;
+  if (!Array.isArray(emailQueue) || emailQueue.length === 0) return null;
+
+  pruneExpiredEmailJobs();
+  const jobId = crypto.randomUUID();
+  const job = {
+    id: jobId,
+    status: "sending", // 'sending' | 'completed' | 'quota_stopped' | 'failed'
+    total: emailQueue.length,
+    sent: 0,
+    failed: 0,
+    remaining: emailQueue.length,
+    quotaExceeded: false,
+    currentEmail: null,
+    lastError: null,
+    results: [], // capped recent log entries
+    createdAt: Date.now(),
+    finishedAt: null,
+  };
+  emailJobs.set(jobId, job);
 
   setImmediate(async () => {
-    let sent = 0;
-    let failed = 0;
-    for (let idx = 0; idx < emailQueue.length; idx++) {
-      const payload = emailQueue[idx];
-      try {
-        const res = await sendBulkCandidateWelcomeEmail(payload);
-        if (res && res.success) {
-          sent++;
-        } else {
-          failed++;
-          if (res && res.quotaExceeded) {
-            console.warn(
-              `[BulkUploadEmail] Stopping batch early due to Gmail daily sending quota at ${sent} sent (${emailQueue.length - idx - 1} remaining skipped).`
-            );
-            break;
+    const pushResult = (entry) => {
+      if (job.results.length >= 100) job.results.shift();
+      job.results.push(entry);
+    };
+
+    try {
+      const verifyRes = await verifyEmailTransport();
+      if (!verifyRes.ok) {
+        job.status = "failed";
+        job.failed = emailQueue.length;
+        job.remaining = 0;
+        job.lastError = verifyRes.error;
+        job.finishedAt = Date.now();
+        console.error(`[BulkUploadEmail] SMTP verification failed for job ${jobId}:`, verifyRes.error);
+        return;
+      }
+
+      for (let idx = 0; idx < emailQueue.length; idx++) {
+        const payload = emailQueue[idx];
+        const fullName = `${payload.first_name || ""} ${payload.last_name || ""}`.trim() || "Candidate";
+        job.currentEmail = payload.email;
+
+        try {
+          const res = await sendBulkCandidateWelcomeEmail(payload);
+          if (res && res.success) {
+            job.sent++;
+            pushResult({ email: payload.email, name: fullName, status: "sent", sentAt: Date.now() });
+          } else {
+            job.failed++;
+            job.lastError = res?.error || "Failed to send email";
+            pushResult({
+              email: payload.email,
+              name: fullName,
+              status: "failed",
+              error: job.lastError,
+              sentAt: Date.now(),
+            });
+            if (res && res.quotaExceeded) {
+              job.quotaExceeded = true;
+              job.status = "quota_stopped";
+              const remainingCount = emailQueue.length - idx - 1;
+              job.remaining = remainingCount;
+              job.currentEmail = null;
+              job.finishedAt = Date.now();
+              console.warn(
+                `[BulkUploadEmail] Stopping batch ${jobId} early due to Gmail daily quota at ${job.sent} sent (${remainingCount} remaining skipped).`
+              );
+              return;
+            }
           }
+        } catch (err) {
+          job.failed++;
+          job.lastError = err.message;
+          pushResult({
+            email: payload.email,
+            name: fullName,
+            status: "failed",
+            error: err.message,
+            sentAt: Date.now(),
+          });
+          console.error(`[BulkUploadEmail] Failed for ${payload.email}:`, err.message);
         }
-      } catch (err) {
-        failed++;
-        console.error(`[BulkUploadEmail] Failed for ${payload.email}:`, err.message);
+
+        job.remaining = emailQueue.length - idx - 1;
+
+        // Pace sends (~1.1s apart) to respect Gmail SMTP rate limits
+        if (idx < emailQueue.length - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 1100));
+        }
       }
-      // Pace sends (~1.1s apart) to respect Gmail SMTP rate limits
-      if (idx < emailQueue.length - 1) {
-        await new Promise((resolve) => setTimeout(resolve, 1100));
-      }
+
+      job.currentEmail = null;
+      job.remaining = 0;
+      job.finishedAt = Date.now();
+      job.status = job.sent === 0 && job.failed > 0 ? "failed" : "completed";
+
+      console.log(
+        `[BulkUploadEmail] Job ${jobId} completed: ${job.sent} sent, ${job.failed} failed out of ${job.total}.`
+      );
+    } catch (fatalErr) {
+      job.status = "failed";
+      job.currentEmail = null;
+      job.lastError = fatalErr.message;
+      job.finishedAt = Date.now();
+      console.error(`[BulkUploadEmail] Fatal error in job ${jobId}:`, fatalErr);
     }
-    console.log(
-      `[BulkUploadEmail] Background dispatch completed: ${sent} sent, ${failed} failed out of ${emailQueue.length}.`
-    );
   });
+
+  return jobId;
 };
 
 const BulkCandidateUploadController = {
@@ -561,8 +648,9 @@ const BulkCandidateUploadController = {
         }
       }
 
+      let emailJobId = null;
       if (shouldSendEmail && emailQueue.length > 0) {
-        dispatchBulkCandidateEmails(emailQueue);
+        emailJobId = dispatchBulkCandidateEmails(emailQueue);
       }
 
       return res.status(200).json({
@@ -574,6 +662,7 @@ const BulkCandidateUploadController = {
           updated: updatedCount,
           skipped: skippedCount,
           emailsQueued: shouldSendEmail ? emailQueue.length : 0,
+          emailJobId,
           errors: errorCount,
           errorList: errors.slice(0, 10)
         }
@@ -585,6 +674,24 @@ const BulkCandidateUploadController = {
         message: err.message || "Failed to execute bulk candidate upload."
       });
     }
+  },
+
+  /**
+   * Poll live email dispatch status for a bulk candidate upload job
+   */
+  getEmailJobStatus: async (req, res) => {
+    const { jobId } = req.params;
+    const job = emailJobs.get(jobId);
+    if (!job) {
+      return res.status(404).json({
+        success: false,
+        message: "Email job not found or expired."
+      });
+    }
+    return res.status(200).json({
+      success: true,
+      job
+    });
   },
 
   /**

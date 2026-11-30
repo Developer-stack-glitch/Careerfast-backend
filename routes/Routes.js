@@ -116,6 +116,11 @@ router.post(
   BulkCandidateUploadController.uploadCandidates
 );
 router.get(
+  "/admin/bulk-upload-candidates/email-status/:jobId",
+  verifyToken,
+  BulkCandidateUploadController.getEmailJobStatus
+);
+router.get(
   "/admin/bulk-upload-candidates/sample-template",
   BulkCandidateUploadController.downloadSampleTemplate
 );

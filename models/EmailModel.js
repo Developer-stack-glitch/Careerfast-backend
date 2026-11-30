@@ -9,18 +9,45 @@ const generateOTP = () => {
   return crypto.randomInt(100000, 999999).toString();
 };
 
+const smtpHost = (process.env.SMTP_HOST || "gmail").trim();
+const smtpPort = Number(process.env.SMTP_PORT || 587);
+const isHostDomain = smtpHost.includes(".");
+
 const transporter = nodemailer.createTransport({
-  service: process.env.SMTP_HOST || "gmail",
+  ...(isHostDomain
+    ? {
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpPort === 465,
+      }
+    : {
+        service: smtpHost,
+      }),
   pool: true,
   maxConnections: 2,
   maxMessages: 50,
   rateDelta: 1000,
   rateLimit: 1,
+  connectionTimeout: 15000,
+  greetingTimeout: 15000,
+  socketTimeout: 20000,
   auth: {
     user: process.env.SMTP_USER || process.env.SMTP_FROM || "careerfastcontact@gmail.com",
     pass: process.env.SMTP_PASS,
   },
 });
+
+const verifyEmailTransport = async () => {
+  if (!process.env.SMTP_PASS) {
+    return { ok: false, error: "SMTP_PASS is not configured on the server." };
+  }
+  try {
+    await transporter.verify();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || "SMTP connection verification failed" };
+  }
+};
 
 // Store OTPs temporarily (in production, use Redis or database)
 const otpStorage = new Map();
@@ -2042,7 +2069,7 @@ const sendBulkCandidateWelcomeEmail = async ({
 
     const firstName = String(first_name || "").trim() || "Candidate";
     const fullName = `${first_name || ""} ${last_name || ""}`.trim() || "Candidate";
-    const frontendUrl = (process.env.FRONTEND_URL || "https://careerfast.in").replace(/\/+$/, "");
+    const frontendUrl = (process.env.FRONTEND_URL || "https://www.careerfast.in").replace(/\/+$/, "");
     const loginUrl = `${frontendUrl}/login`;
     const jobsUrl = `${frontendUrl}/jobs`;
     const currentYear = new Date().getFullYear();
@@ -2387,6 +2414,7 @@ const sendBulkCandidateWelcomeEmail = async ({
 };
 
 module.exports = {
+  verifyEmailTransport,
   sendJobNviteEmail,
   sendVerificationEmail,
   verifyOTP,
