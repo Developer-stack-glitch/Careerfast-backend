@@ -11,6 +11,11 @@ const generateOTP = () => {
 
 const transporter = nodemailer.createTransport({
   service: process.env.SMTP_HOST || "gmail",
+  pool: true,
+  maxConnections: 2,
+  maxMessages: 50,
+  rateDelta: 1000,
+  rateLimit: 1,
   auth: {
     user: process.env.SMTP_USER || process.env.SMTP_FROM || "careerfastcontact@gmail.com",
     pass: process.env.SMTP_PASS,
@@ -1968,6 +1973,419 @@ const sendJobNviteEmail = async ({
   }
 };
 
+const escapeHtml = (value) => {
+  if (value === null || value === undefined) return "";
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+};
+
+const getCareerFastLogo = () => {
+  const primaryLogoPath = path.resolve(__dirname, "../assets/careerfastlogofinal.png");
+  const fallbackLogoPath = path.resolve(__dirname, "../../careerfast-frontend/src/images/careerfastlogofinal.png");
+
+  if (fs.existsSync(primaryLogoPath)) {
+    return {
+      logoAttachment: {
+        filename: "careerfast-logo.png",
+        path: primaryLogoPath,
+        cid: "careerfastlogo",
+      },
+      logoSrc: "cid:careerfastlogo",
+    };
+  }
+  if (fs.existsSync(fallbackLogoPath)) {
+    return {
+      logoAttachment: {
+        filename: "careerfast-logo.png",
+        path: fallbackLogoPath,
+        cid: "careerfastlogo",
+      },
+      logoSrc: "cid:careerfastlogo",
+    };
+  }
+  return {
+    logoAttachment: null,
+    logoSrc: "https://careerfast.in/_next/static/media/careerfastlogofinal.0nplzw.k4hsr8.png",
+  };
+};
+
+/**
+ * Send a branded welcome / profile onboarding email to bulk-uploaded job seekers
+ * with login credentials (for new accounts), profile snapshot, and CareerFast CTA.
+ */
+const sendBulkCandidateWelcomeEmail = async ({
+  email,
+  first_name = "",
+  last_name = "",
+  password = null,
+  headline = "",
+  location = "",
+  experience = "",
+  education = "",
+  skills = [],
+  profileCompletion = null,
+  isUpdate = false,
+  mode = null,
+}) => {
+  try {
+    if (!email || String(email).endsWith("@careerfast.local")) {
+      return { success: false, skipped: true, error: "Invalid or placeholder email" };
+    }
+
+    const emailMode = mode || (isUpdate ? "updated" : "new");
+    const isNewAccount = emailMode === "new";
+    const isExistingOnly = emailMode === "existing";
+
+    const firstName = String(first_name || "").trim() || "Candidate";
+    const fullName = `${first_name || ""} ${last_name || ""}`.trim() || "Candidate";
+    const frontendUrl = (process.env.FRONTEND_URL || "https://careerfast.in").replace(/\/+$/, "");
+    const loginUrl = `${frontendUrl}/login`;
+    const jobsUrl = `${frontendUrl}/jobs`;
+    const currentYear = new Date().getFullYear();
+    const { logoAttachment, logoSrc } = getCareerFastLogo();
+
+    const safeFullName = escapeHtml(fullName);
+    const safeFirstName = escapeHtml(firstName);
+    const safeEmail = escapeHtml(email);
+    const safeHeadline = escapeHtml(headline);
+    const safeLocation = escapeHtml(location);
+    const safeExperience = escapeHtml(experience);
+    const safeEducation = escapeHtml(education);
+    const safePassword = password ? escapeHtml(password) : "";
+    const skillList = Array.isArray(skills)
+      ? skills.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 6)
+      : [];
+
+    const hasNumericCompletion =
+      profileCompletion !== null &&
+      profileCompletion !== undefined &&
+      !Number.isNaN(Number(profileCompletion));
+    const completionPct = hasNumericCompletion
+      ? Math.min(100, Math.max(10, Math.round(Number(profileCompletion))))
+      : 65;
+    const isProfileFull = completionPct >= 100;
+    const remainingPct = Math.max(0, 100 - completionPct);
+    const brandPurple = "#6800ad";
+    const brandOrange = "#fe7300";
+    const barColor = isProfileFull ? "#059669" : brandPurple;
+
+    const subject = isExistingOnly
+      ? `${firstName}, Complete Your Profile 100% to Get More Job Opportunities on CareerFast`
+      : isNewAccount
+        ? `Welcome to CareerFast, ${firstName}! Complete Your Profile 100% for Top Job Vacancies`
+        : `${firstName}, Reach 100% Profile Completion to Unlock More Job Vacancies on CareerFast`;
+
+    const eyebrowText = isNewAccount
+      ? "CANDIDATE ACCOUNT ACTIVATED"
+      : "JOB VACANCIES • PROFILE STRENGTH";
+
+    const headingText = isNewAccount
+      ? `Welcome to CareerFast, ${safeFirstName}`
+      : `Get more interview calls, ${safeFirstName}`;
+
+    const introText = isExistingOnly
+      ? `Recruiters are actively hiring for new job vacancies matching your background on <strong>CareerFast</strong>. Completing your profile to <strong>100%</strong> places you higher in recruiter searches and unlocks more job opportunities.`
+      : isNewAccount
+        ? `Your candidate account is live on <strong>CareerFast</strong>. Hiring teams are actively reviewing candidates for new job vacancies—complete your profile to <strong>100%</strong> to get shortlisted faster.`
+        : `Your <strong>CareerFast</strong> profile has been updated for active job vacancies. Bring your profile to <strong>100% completion</strong> to maximize recruiter visibility and interview calls.`;
+
+    const profileRows = [
+      safeHeadline ? { label: "Profile Headline", value: safeHeadline } : null,
+      safeExperience ? { label: "Experience", value: safeExperience } : null,
+      safeEducation ? { label: "Education", value: safeEducation } : null,
+      safeLocation ? { label: "Location", value: safeLocation } : null,
+    ].filter(Boolean);
+
+    const profileSnapshotHtml =
+      profileRows.length > 0 || skillList.length > 0
+        ? `
+              <!-- Candidate Summary Table -->
+              <tr>
+                <td style="padding: 0 32px 24px 32px;">
+                  <div style="border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden;">
+                    <div style="background-color: #f9fafb; padding: 11px 18px; border-bottom: 1px solid #e5e7eb; font-size: 12px; font-weight: 700; color: #374151; text-transform: uppercase; letter-spacing: 0.6px;">
+                      Your Profile Summary
+                    </div>
+                    <div style="padding: 6px 18px 14px 18px;">
+                      ${
+                        profileRows.length > 0
+                          ? `<table width="100%" cellspacing="0" cellpadding="0" style="font-size: 13.5px; border-collapse: collapse;">
+                        ${profileRows
+                          .map(
+                            (row, idx) => `
+                        <tr>
+                          <td style="color: #6b7280; padding: 9px 0; width: 34%; vertical-align: top; ${idx < profileRows.length - 1 || skillList.length > 0 ? "border-bottom: 1px solid #f3f4f6;" : ""}">${row.label}</td>
+                          <td align="right" style="color: #111827; font-weight: 600; padding: 9px 0; vertical-align: top; ${idx < profileRows.length - 1 || skillList.length > 0 ? "border-bottom: 1px solid #f3f4f6;" : ""}">${row.value}</td>
+                        </tr>`
+                          )
+                          .join("")}
+                      </table>`
+                          : ""
+                      }
+                      ${
+                        skillList.length > 0
+                          ? `<div style="padding-top: 10px;">
+                        <div style="font-size: 12px; color: #6b7280; font-weight: 600; margin-bottom: 8px;">Key Skills</div>
+                        <div>
+                          ${skillList
+                            .map(
+                              (sk) =>
+                                `<span style="display: inline-block; background-color: #f3f4f6; color: #1f2937; border: 1px solid #e5e7eb; font-size: 12px; font-weight: 500; padding: 3px 10px; border-radius: 4px; margin: 0 6px 6px 0;">${escapeHtml(sk)}</span>`
+                            )
+                            .join("")}
+                        </div>
+                      </div>`
+                          : ""
+                      }
+                    </div>
+                  </div>
+                </td>
+              </tr>`
+        : "";
+
+    const credentialsHtml =
+      isNewAccount && safePassword
+        ? `
+              <!-- Account Sign-In Details -->
+              <tr>
+                <td style="padding: 0 32px 24px 32px;">
+                  <div style="border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden;">
+                    <div style="background-color: #f9fafb; padding: 11px 18px; border-bottom: 1px solid #e5e7eb; font-size: 12px; font-weight: 700; color: #374151; text-transform: uppercase; letter-spacing: 0.6px;">
+                      Account Sign-In Credentials
+                    </div>
+                    <div style="padding: 8px 18px 14px 18px;">
+                      <table width="100%" cellspacing="0" cellpadding="0" style="font-size: 13.5px; border-collapse: collapse;">
+                        <tr>
+                          <td style="color: #6b7280; padding: 8px 0; width: 38%; border-bottom: 1px solid #f3f4f6;">Candidate Name</td>
+                          <td align="right" style="color: #111827; font-weight: 600; padding: 8px 0; border-bottom: 1px solid #f3f4f6;">${safeFullName}</td>
+                        </tr>
+                        <tr>
+                          <td style="color: #6b7280; padding: 8px 0; border-bottom: 1px solid #f3f4f6;">Login Email</td>
+                          <td align="right" style="color: #111827; font-weight: 600; padding: 8px 0; border-bottom: 1px solid #f3f4f6; word-break: break-all;">${safeEmail}</td>
+                        </tr>
+                        <tr>
+                          <td style="color: #6b7280; padding: 8px 0; border-bottom: 1px solid #f3f4f6;">Temporary Password</td>
+                          <td align="right" style="padding: 8px 0; border-bottom: 1px solid #f3f4f6;">
+                            <span style="display: inline-block; background-color: #f3f4f6; color: #111827; border: 1px solid #d1d5db; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 13px; font-weight: 700; padding: 3px 9px; border-radius: 4px;">${safePassword}</span>
+                          </td>
+                        </tr>
+                        <tr>
+                          <td style="color: #6b7280; padding: 8px 0;">Sign-In URL</td>
+                          <td align="right" style="padding: 8px 0;">
+                            <a href="${loginUrl}" target="_blank" style="color: ${brandPurple}; font-weight: 600; text-decoration: none;">${loginUrl}</a>
+                          </td>
+                        </tr>
+                      </table>
+                      <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid #f3f4f6; font-size: 12px; color: #6b7280; line-height: 1.5;">
+                        For account security, please change your temporary password after signing in.
+                      </div>
+                    </div>
+                  </div>
+                </td>
+              </tr>`
+        : "";
+
+    const emailFontFamily = "'Inter', 'Roboto', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif";
+
+    const htmlContent = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(subject)}</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+    body, table, td, p, a, h1, div {
+      font-family: ${emailFontFamily};
+    }
+  </style>
+  <!--[if mso]>
+  <style type="text/css">
+    body, table, td, p, a, h1, div {
+      font-family: 'Segoe UI', Arial, sans-serif !important;
+    }
+  </style>
+  <![endif]-->
+</head>
+<body style="margin: 0; padding: 0; background-color: #f3f4f6; font-family: ${emailFontFamily}; color: #111827; -webkit-font-smoothing: antialiased;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f3f4f6; padding: 28px 12px; font-family: ${emailFontFamily};">
+    <tr>
+      <td align="center" style="font-family: ${emailFontFamily};">
+        <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width: 600px; width: 100%; background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden; font-family: ${emailFontFamily};">
+          <!-- Top Brand Accent -->
+          <tr>
+            <td style="height: 4px; background-color: ${brandPurple}; background: linear-gradient(90deg, ${brandPurple} 0%, ${brandPurple} 62%, ${brandOrange} 100%); font-size: 0; line-height: 0;">&nbsp;</td>
+          </tr>
+
+          <!-- Header Bar -->
+          <tr>
+            <td style="padding: 18px 32px; border-bottom: 1px solid #e5e7eb; background-color: #ffffff;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td align="left" valign="middle">
+                    <img src="${logoSrc}" alt="CareerFast" style="max-height: 36px; max-width: 170px; height: auto; width: auto; display: block;" />
+                  </td>
+                  <td align="right" valign="middle">
+                    <a href="${jobsUrl}" target="_blank" style="font-size: 13px; font-weight: 600; color: ${brandPurple}; text-decoration: none;">
+                      Explore Jobs &rarr;
+                    </a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Hero Section (Left-Aligned, Immediate CTA) -->
+          <tr>
+            <td style="padding: 28px 32px 24px 32px; text-align: left; font-family: ${emailFontFamily};">
+              <div style="font-size: 11px; font-weight: 700; color: ${brandOrange}; text-transform: uppercase; letter-spacing: 0.9px; margin-bottom: 8px;">
+                ${eyebrowText}
+              </div>
+              <h1 style="font-size: 22px; font-weight: 700; color: #111827; margin: 0 0 12px 0; line-height: 1.3;">
+                ${headingText}
+              </h1>
+              <p style="font-size: 14.5px; line-height: 1.6; color: #374151; margin: 0 0 22px 0;">
+                ${introText}
+              </p>
+
+              <!-- Primary & Secondary CTA Buttons -->
+              <table role="presentation" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td style="padding-right: 12px; padding-bottom: 6px;">
+                    <a href="${loginUrl}" target="_blank" style="display: inline-block; background-color: ${brandPurple}; color: #ffffff !important; text-decoration: none; font-size: 14px; font-weight: 600; padding: 12px 22px; border-radius: 6px;">
+                      Complete Profile to 100%
+                    </a>
+                  </td>
+                  <td style="padding-bottom: 6px;">
+                    <a href="${jobsUrl}" target="_blank" style="display: inline-block; background-color: #ffffff; color: ${brandPurple} !important; text-decoration: none; font-size: 14px; font-weight: 600; padding: 11px 18px; border-radius: 6px; border: 1px solid #d8b4fe;">
+                      View Job Vacancies
+                    </a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Profile Strength Meter Card -->
+          <tr>
+            <td style="padding: 0 32px 24px 32px; font-family: ${emailFontFamily};">
+              <div style="background-color: #faf5ff; border: 1px solid #e9d5ff; border-radius: 8px; padding: 18px 20px;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-bottom: 10px;">
+                  <tr>
+                    <td style="font-size: 14px; font-weight: 700; color: #111827;">
+                      Your Profile Strength
+                    </td>
+                    <td align="right" style="font-size: 14px; font-weight: 700; color: ${barColor};">
+                      ${completionPct}% Complete
+                    </td>
+                  </tr>
+                </table>
+
+                <!-- Proportional Progress Bar -->
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #e9d5ff; border-radius: 9999px; height: 8px; overflow: hidden; margin-bottom: 12px;">
+                  <tr>
+                    <td width="${completionPct}%" style="background-color: ${barColor}; height: 8px; font-size: 0; line-height: 0;">&nbsp;</td>
+                    ${remainingPct > 0 ? `<td width="${remainingPct}%" style="height: 8px; font-size: 0; line-height: 0;">&nbsp;</td>` : ""}
+                  </tr>
+                </table>
+
+                <p style="font-size: 13px; color: #4b5563; line-height: 1.55; margin: 0 0 12px 0;">
+                  ${
+                    isProfileFull
+                      ? `Your profile is at <strong>100%</strong>. Keep your resume and skills updated to continue ranking at the top of recruiter searches.`
+                      : `You are <strong>${remainingPct}% away from a 100% complete profile</strong>. Complete the sections below to match with more job vacancies:`
+                  }
+                </p>
+
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="font-size: 12.5px; color: #1f2937;">
+                  <tr>
+                    <td width="50%" style="padding: 4px 8px 4px 0;">&bull; Upload Latest Resume</td>
+                    <td width="50%" style="padding: 4px 0;">&bull; Verify Key Skills &amp; Headline</td>
+                  </tr>
+                  <tr>
+                    <td width="50%" style="padding: 4px 8px 4px 0;">&bull; Add Preferred Role &amp; Salary</td>
+                    <td width="50%" style="padding: 4px 0;">&bull; Set Location &amp; Notice Period</td>
+                  </tr>
+                </table>
+              </div>
+            </td>
+          </tr>
+
+          <!-- Impact Metrics Strip -->
+          <tr>
+            <td style="padding: 0 32px 24px 32px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border: 1px solid #e5e7eb; border-radius: 8px; border-collapse: separate;">
+                <tr>
+                  <td width="33%" align="center" style="padding: 14px 10px; border-right: 1px solid #e5e7eb; vertical-align: top;">
+                    <div style="font-size: 16px; font-weight: 700; color: ${brandPurple}; margin-bottom: 3px;">3x More Views</div>
+                    <div style="font-size: 12px; color: #6b7280; line-height: 1.4;">Higher visibility in recruiter searches</div>
+                  </td>
+                  <td width="34%" align="center" style="padding: 14px 10px; border-right: 1px solid #e5e7eb; vertical-align: top;">
+                    <div style="font-size: 16px; font-weight: 700; color: ${brandOrange}; margin-bottom: 3px;">Priority Match</div>
+                    <div style="font-size: 12px; color: #6b7280; line-height: 1.4;">Matched first for new job vacancies</div>
+                  </td>
+                  <td width="33%" align="center" style="padding: 14px 10px; vertical-align: top;">
+                    <div style="font-size: 16px; font-weight: 700; color: ${brandPurple}; margin-bottom: 3px;">1-Click Apply</div>
+                    <div style="font-size: 12px; color: #6b7280; line-height: 1.4;">Fast applications &amp; live status tracking</div>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          ${credentialsHtml}
+          ${profileSnapshotHtml}
+
+          <!-- Footer -->
+          <tr>
+            <td style="background-color: #f9fafb; border-top: 1px solid #e5e7eb; padding: 20px 32px; text-align: left; font-size: 12px; color: #6b7280; line-height: 1.6; font-family: ${emailFontFamily};">
+              <p style="margin: 0 0 6px 0; color: #374151; font-weight: 600;">
+                CareerFast &bull; Hiring &amp; Career Discovery Platform
+              </p>
+              <p style="margin: 0 0 6px 0;">
+                This email was sent to <span style="color: #111827;">${safeEmail}</span> because your candidate profile is active on CareerFast. Need help? Write to
+                <a href="mailto:careerfastcontact@gmail.com" style="color: ${brandPurple}; text-decoration: none;">careerfastcontact@gmail.com</a>.
+              </p>
+              <p style="margin: 0; font-size: 11.5px; color: #9ca3af;">
+                &copy; ${currentYear} CareerFast Inc. All rights reserved. &nbsp;|&nbsp;
+                <a href="${jobsUrl}" target="_blank" style="color: ${brandPurple}; text-decoration: none;">Browse Vacancies</a> &nbsp;|&nbsp;
+                <a href="${loginUrl}" target="_blank" style="color: ${brandPurple}; text-decoration: none;">Sign In</a>
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+    `;
+
+    const mailOptions = {
+      from: `"CareerFast" <${process.env.SMTP_FROM || process.env.SMTP_USER || "careerfastcontact@gmail.com"}>`,
+      to: email,
+      subject,
+      html: htmlContent,
+      attachments: logoAttachment ? [logoAttachment] : [],
+    };
+
+    const info = await transporter.sendMail(mailOptions);
+    console.log(`[EmailModel] Bulk candidate welcome email sent to ${email}:`, info?.messageId);
+    return { success: true, messageId: info?.messageId };
+  } catch (error) {
+    const errMsg = error?.message || "";
+    const quotaExceeded = /550.*5\.4\.5|daily.*quota|sending.*limit|421.*4\.7\.0/i.test(errMsg);
+    console.error(`[EmailModel] Error sending bulk candidate welcome email to ${email}:`, errMsg);
+    return { success: false, quotaExceeded, error: errMsg };
+  }
+};
+
 module.exports = {
   sendJobNviteEmail,
   sendVerificationEmail,
@@ -1979,6 +2397,7 @@ module.exports = {
   sendMentorQueryEmail,
   sendTeamMemberInviteEmail,
   sendCandidateWelcomeEmail,
+  sendBulkCandidateWelcomeEmail,
   sendCandidateDirectEmail,
   sendRecruiterWelcomeEmail,
   isResetAuthorized,

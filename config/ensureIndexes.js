@@ -38,11 +38,16 @@ async function ensureDatabaseIndexes() {
     // Indexes and columns on `users`
     await ensureColumn("users", "profile_completion", "INT NOT NULL DEFAULT 0");
     await ensureIndex("users", "idx_users_role_active", "role_id, is_active, created_date");
+    await ensureIndex("users", "idx_users_role_created", "role_id, created_date, id");
+    await ensureIndex("users", "idx_users_role_stats", "role_id, is_active, created_date, profile_completion, last_login, last_active");
     await ensureIndex("users", "idx_users_created_date", "created_date");
     await ensureIndex("users", "idx_users_location", "location(50)");
     await ensureIndex("users", "idx_users_gender", "gender(10)");
     await ensureIndex("users", "idx_users_last_login", "last_login");
     await ensureIndex("users", "idx_users_role_comp", "role_id, profile_completion");
+
+    // Indexes on `applied_jobs`
+    await ensureIndex("applied_jobs", "idx_applied_jobs_userId", "userId");
 
     // Indexes on `user_professional`
     await ensureIndex("user_professional", "idx_user_prof_user_del", "user_id, is_deleted");

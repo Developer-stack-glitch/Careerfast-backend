@@ -195,67 +195,7 @@ const UserModel = {
         }
       }
 
-      // 2. Fast global stats query using indexed columns directly from users table
-      let stats = { total: 0, active: 0, pending: 0, new_registered: 0, last_login: 0, completed: 0, uncompleted: 0 };
-      if (hasDateFilter) {
-        const statsQuery1 = `
-          SELECT 
-            COUNT(*) as total,
-            SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) as active,
-            SUM(CASE WHEN is_active = 0 OR is_active IS NULL THEN 1 ELSE 0 END) as pending,
-            COUNT(*) as new_registered,
-            SUM(CASE WHEN profile_completion >= 80 THEN 1 ELSE 0 END) as completed,
-            SUM(CASE WHEN profile_completion < 80 THEN 1 ELSE 0 END) as uncompleted
-          FROM users u
-          ${baseWhere} AND (${regDateCond})
-        `;
-        const statsQuery2 = `
-          SELECT COUNT(*) as last_login
-          FROM users u
-          ${baseWhere} AND (${loginDateCond})
-        `;
-        const [[res1], [res2]] = await Promise.all([
-          pool.query(statsQuery1, [...baseParams, ...regDateParams]),
-          pool.query(statsQuery2, [...baseParams, ...loginDateParams])
-        ]);
-        const r1 = res1[0] || {};
-        const r2 = res2[0] || {};
-        stats = {
-          total: Number(r1.total || 0),
-          active: Number(r1.active || 0),
-          pending: Number(r1.pending || 0),
-          new_registered: Number(r1.new_registered || 0),
-          last_login: Number(r2.last_login || 0),
-          completed: Number(r1.completed || 0),
-          uncompleted: Number(r1.uncompleted || 0)
-        };
-      } else {
-        const statsQuery = `
-          SELECT 
-            COUNT(*) as total,
-            SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) as active,
-            SUM(CASE WHEN is_active = 0 OR is_active IS NULL THEN 1 ELSE 0 END) as pending,
-            SUM(CASE WHEN u.created_date >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 ELSE 0 END) as new_registered,
-            SUM(CASE WHEN u.last_login IS NOT NULL OR u.last_active IS NOT NULL THEN 1 ELSE 0 END) as last_login,
-            SUM(CASE WHEN profile_completion >= 80 THEN 1 ELSE 0 END) as completed,
-            SUM(CASE WHEN profile_completion < 80 THEN 1 ELSE 0 END) as uncompleted
-          FROM users u
-          ${baseWhere}
-        `;
-        const [statsResult] = await pool.query(statsQuery, baseParams);
-        const r = statsResult[0] || {};
-        stats = {
-          total: Number(r.total || 0),
-          active: Number(r.active || 0),
-          pending: Number(r.pending || 0),
-          new_registered: Number(r.new_registered || 0),
-          last_login: Number(r.last_login || 0),
-          completed: Number(r.completed || 0),
-          uncompleted: Number(r.uncompleted || 0)
-        };
-      }
-
-      // 3. Build filtered WHERE clause for current tab
+      // 2. Build filtered WHERE clause for current tab
       let filterWhere = baseWhere;
       let filterParams = [...baseParams];
 
@@ -305,17 +245,9 @@ const UserModel = {
         }
       }
 
-      // 3. Fast count query (no expensive joins or window functions)
-      let totalCount = 0;
-      if (page && limit) {
-        const countQuery = `SELECT COUNT(*) as total FROM users u ${filterWhere}`;
-        const [countResult] = await pool.query(countQuery, filterParams);
-        totalCount = countResult[0]?.total || 0;
-      }
-
-      // 4. Build dynamic ORDER BY clause
+      // 3. Build dynamic ORDER BY clause (avoid expression in default sort so MySQL can use index scan)
       const dir = (sortOrder && String(sortOrder).toLowerCase() === 'asc') ? 'ASC' : 'DESC';
-      let orderByClause = ` ORDER BY u.created_date ${dir}, COALESCE(u.last_login, u.created_date) ${dir}, u.id ${dir}`;
+      let orderByClause = ` ORDER BY u.created_date ${dir}, u.id ${dir}`;
 
       if (sortBy === 'candidate' || sortBy === 'employer') {
         orderByClause = ` ORDER BY NULLIF(TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(u.last_name, ''))), '') ${dir}, u.email ${dir}`;
@@ -335,84 +267,291 @@ const UserModel = {
         orderByClause = ` ORDER BY COALESCE(u.last_login, u.last_active, u.created_date) ${dir}, u.id ${dir}`;
       }
 
-      // 5. Paginated user data query
-      let dataQueryParams = [...filterParams];
-      let dataQuery = `
-        SELECT 
-          u.id, u.role_id, u.first_name, u.last_name, u.phone_code, u.phone, u.email, u.gender,
-          u.is_email_verified, u.profile_image, u.about, u.skills, u.organization, u.user_type,
-          u.class, u.course, u.start_year, u.end_year, u.experince_type, u.total_years, u.total_months,
-          u.location, u.organization_type_id, u.is_active, u.created_date, u.updated_date,
-          u.last_active, u.languages, u.visa_status, u.preferred_job_type, u.dob,
-          u.company_headcount, u.visibility_mode, u.hidden_companies, u.allow_contact, u.show_in_search,
-          u.certifications, u.accomplishments, u.additional_info, u.marital_status, u.notice_period,
-          u.expected_salary, u.available_from, u.preferred_roles, u.preferred_locations,
-          u.willing_to_relocate, u.current_salary, u.career_level, u.headline, u.auto_approve,
-          u.company_id, u.allocated_seats, u.master_recruiter_id, u.last_login,
-          COALESCE(u.profile_completion, 0) AS profile_completion,
-          CASE WHEN u.resume IS NOT NULL AND u.resume != '' AND u.resume != '#' AND u.resume != 'null' AND u.resume != 'Resume' THEN 1 ELSE 0 END AS has_resume,
-          r.name AS role_name, 
-          ot.name AS organization_type,
-          ue.qualification AS education_qualification,
-          ue.course AS education_course,
-          ue.college AS education_college,
-          (SELECT COUNT(*) FROM applied_jobs aj WHERE aj.userId = u.id) AS applications_count,
-          COALESCE(
-            NULLIF(CONCAT_WS(' - ', NULLIF(ue.course, ''), NULLIF(ue.college, '')), ''),
-            NULLIF(ue.college, ''), 
-            NULLIF(ue.course, ''), 
-            NULLIF(ue.qualification, ''), 
-            NULLIF(u.course, ''), 
-            NULLIF(u.class, '')
-          ) AS display_education
-        FROM users u 
-        LEFT JOIN role r ON u.role_id = r.id
-        LEFT JOIN organization_type ot ON u.organization_type_id = ot.id
-        LEFT JOIN (
-          SELECT user_id, qualification, course, college 
-          FROM (
-            SELECT user_id, qualification, course, college, 
-                   ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY id DESC) as rn 
-            FROM user_education 
-            WHERE is_deleted = 0
-          ) ranked 
-          WHERE rn = 1
-        ) ue ON u.id = ue.user_id
-        ${filterWhere}
-        ${orderByClause}
+      const isPaginated = Boolean(page && limit);
+      const parsedPage = isPaginated ? Math.max(1, parseInt(page, 10) || 1) : 1;
+      const parsedLimit = isPaginated ? Math.max(1, parseInt(limit, 10) || 10) : null;
+      const offset = isPaginated ? (parsedPage - 1) * parsedLimit : 0;
+
+      // 4. Stats query promise (only needed for paginated responses; runs in parallel with user IDs lookup)
+      const fetchStats = async () => {
+        if (!isPaginated) return null;
+        if (hasDateFilter) {
+          const statsQuery1 = `
+            SELECT 
+              COUNT(*) as total,
+              SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) as active,
+              SUM(CASE WHEN is_active = 0 OR is_active IS NULL THEN 1 ELSE 0 END) as pending,
+              COUNT(*) as new_registered,
+              SUM(CASE WHEN profile_completion >= 80 THEN 1 ELSE 0 END) as completed,
+              SUM(CASE WHEN profile_completion < 80 THEN 1 ELSE 0 END) as uncompleted
+            FROM users u
+            ${baseWhere} AND (${regDateCond})
+          `;
+          const statsQuery2 = `
+            SELECT COUNT(*) as last_login
+            FROM users u
+            ${baseWhere} AND (${loginDateCond})
+          `;
+          const [[res1], [res2]] = await Promise.all([
+            pool.query(statsQuery1, [...baseParams, ...regDateParams]),
+            pool.query(statsQuery2, [...baseParams, ...loginDateParams])
+          ]);
+          const r1 = res1[0] || {};
+          const r2 = res2[0] || {};
+          return {
+            total: Number(r1.total || 0),
+            active: Number(r1.active || 0),
+            pending: Number(r1.pending || 0),
+            new_registered: Number(r1.new_registered || 0),
+            last_login: Number(r2.last_login || 0),
+            completed: Number(r1.completed || 0),
+            uncompleted: Number(r1.uncompleted || 0)
+          };
+        }
+
+        const statsQuery = `
+          SELECT 
+            COUNT(*) as total,
+            SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) as active,
+            SUM(CASE WHEN is_active = 0 OR is_active IS NULL THEN 1 ELSE 0 END) as pending,
+            SUM(CASE WHEN u.created_date >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 ELSE 0 END) as new_registered,
+            SUM(CASE WHEN u.last_login IS NOT NULL OR u.last_active IS NOT NULL THEN 1 ELSE 0 END) as last_login,
+            SUM(CASE WHEN profile_completion >= 80 THEN 1 ELSE 0 END) as completed,
+            SUM(CASE WHEN profile_completion < 80 THEN 1 ELSE 0 END) as uncompleted
+          FROM users u
+          ${baseWhere}
+        `;
+        const [statsResult] = await pool.query(statsQuery, baseParams);
+        const r = statsResult[0] || {};
+        return {
+          total: Number(r.total || 0),
+          active: Number(r.active || 0),
+          pending: Number(r.pending || 0),
+          new_registered: Number(r.new_registered || 0),
+          last_login: Number(r.last_login || 0),
+          completed: Number(r.completed || 0),
+          uncompleted: Number(r.uncompleted || 0)
+        };
+      };
+
+      // Shared column list: return lightweight image route instead of multi-MB base64 blobs
+      const userColumnsSelect = `
+        u.id, u.role_id, u.first_name, u.last_name, u.phone_code, u.phone, u.email, u.gender,
+        u.is_email_verified,
+        CASE
+          WHEN u.profile_image IS NULL OR CHAR_LENGTH(LEFT(u.profile_image, 16)) = 0 OR LEFT(u.profile_image, 16) IN ('null', '#', 'default.png') THEN NULL
+          WHEN LEFT(u.profile_image, 4) = 'http' OR LEFT(u.profile_image, 1) = '/' OR LEFT(u.profile_image, 8) = 'uploads/' THEN u.profile_image
+          ELSE CONCAT('/api/users/profile-image/', u.id)
+        END AS profile_image,
+        u.about, u.skills, u.organization, u.user_type,
+        u.class, u.course, u.start_year, u.end_year, u.experince_type, u.total_years, u.total_months,
+        u.location, u.organization_type_id, u.is_active, u.created_date, u.updated_date,
+        u.last_active, u.languages, u.visa_status, u.preferred_job_type, u.dob,
+        u.company_headcount, u.visibility_mode, u.hidden_companies, u.allow_contact, u.show_in_search,
+        u.certifications, u.accomplishments, u.additional_info, u.marital_status, u.notice_period,
+        u.expected_salary, u.available_from, u.preferred_roles, u.preferred_locations,
+        u.willing_to_relocate, u.current_salary, u.career_level, u.headline, u.auto_approve,
+        u.company_id, u.allocated_seats, u.master_recruiter_id, u.last_login,
+        COALESCE(u.profile_completion, 0) AS profile_completion,
+        CASE WHEN u.resume IS NOT NULL AND CHAR_LENGTH(LEFT(u.resume, 12)) > 0 AND LEFT(u.resume, 12) NOT IN ('#', 'null', 'Resume') THEN 1 ELSE 0 END AS has_resume,
+        r.name AS role_name, 
+        ot.name AS organization_type
       `;
 
-      if (page && limit) {
-        const offset = (parseInt(page) - 1) * parseInt(limit);
-        dataQuery += ` LIMIT ? OFFSET ?`;
-        dataQueryParams.push(parseInt(limit), offset);
+      // Helper: fetch full user rows + education + application counts for a small page of IDs
+      const hydrateUsersByPageIds = async (pageIds) => {
+        if (!pageIds || pageIds.length === 0) return [];
+
+        const usersByIdQuery = `
+          SELECT ${userColumnsSelect}
+          FROM users u
+          LEFT JOIN role r ON u.role_id = r.id
+          LEFT JOIN organization_type ot ON u.organization_type_id = ot.id
+          WHERE u.id IN (?)
+        `;
+        const eduByIdsQuery = `
+          SELECT user_id, qualification, course, college
+          FROM user_education
+          WHERE is_deleted = 0 AND user_id IN (?)
+          ORDER BY id DESC
+        `;
+        const appCountsByIdsQuery = `
+          SELECT userId, COUNT(*) AS cnt
+          FROM applied_jobs
+          WHERE userId IN (?)
+          GROUP BY userId
+        `;
+
+        const [[userRows], [eduRows], [appRows]] = await Promise.all([
+          pool.query(usersByIdQuery, [pageIds]),
+          pool.query(eduByIdsQuery, [pageIds]),
+          pool.query(appCountsByIdsQuery, [pageIds])
+        ]);
+
+        const userMap = new Map();
+        for (const row of userRows) {
+          userMap.set(row.id, row);
+        }
+
+        const eduMap = new Map();
+        for (const edu of eduRows) {
+          if (!eduMap.has(edu.user_id)) {
+            eduMap.set(edu.user_id, edu);
+          }
+        }
+
+        const appCountMap = new Map();
+        for (const app of appRows) {
+          appCountMap.set(app.userId, Number(app.cnt || 0));
+        }
+
+        const orderedRows = [];
+        for (const id of pageIds) {
+          const u = userMap.get(id);
+          if (!u) continue;
+          const edu = eduMap.get(id);
+          const eduQual = edu?.qualification || null;
+          const eduCourse = edu?.course || null;
+          const eduCollege = edu?.college || null;
+          const courseCollege = [eduCourse, eduCollege].filter(v => v && String(v).trim() !== '').join(' - ') || null;
+          const displayEducation = courseCollege || eduCollege || eduCourse || eduQual || u.course || u.class || null;
+
+          orderedRows.push({
+            ...u,
+            education_qualification: eduQual,
+            education_course: eduCourse,
+            education_college: eduCollege,
+            applications_count: appCountMap.get(id) || 0,
+            display_education: displayEducation,
+          });
+        }
+        return orderedRows;
+      };
+
+      // 5. Fetch user rows (Deferred Join for all paginated queries avoids scanning/sorting wide longtext rows)
+      const fetchUsersRows = async () => {
+        if (isPaginated) {
+          let idQuery;
+          if (sortBy === 'education') {
+            idQuery = `
+              SELECT u.id,
+                COALESCE(
+                  NULLIF(CONCAT_WS(' - ', NULLIF(ue.course, ''), NULLIF(ue.college, '')), ''),
+                  NULLIF(ue.college, ''),
+                  NULLIF(ue.course, ''),
+                  NULLIF(ue.qualification, ''),
+                  NULLIF(u.course, ''),
+                  NULLIF(u.class, '')
+                ) AS display_education
+              FROM users u
+              LEFT JOIN (
+                SELECT ue1.user_id, ue1.qualification, ue1.course, ue1.college
+                FROM user_education ue1
+                INNER JOIN (
+                  SELECT user_id, MAX(id) AS max_id
+                  FROM user_education
+                  WHERE is_deleted = 0
+                  GROUP BY user_id
+                ) latest ON ue1.id = latest.max_id
+              ) ue ON u.id = ue.user_id
+              ${filterWhere}
+              ${orderByClause}
+              LIMIT ? OFFSET ?
+            `;
+          } else {
+            idQuery = `SELECT u.id FROM users u ${filterWhere} ${orderByClause} LIMIT ? OFFSET ?`;
+          }
+
+          const [idRows] = await pool.query(idQuery, [...filterParams, parsedLimit, offset]);
+          if (idRows.length === 0) return [];
+          return hydrateUsersByPageIds(idRows.map(r => r.id));
+        }
+
+        // Unpaginated fallback path (e.g. AllRegisteredCandidates)
+        const dataQuery = `
+          SELECT 
+            ${userColumnsSelect},
+            ue.qualification AS education_qualification,
+            ue.course AS education_course,
+            ue.college AS education_college,
+            COALESCE(aj.applications_count, 0) AS applications_count,
+            COALESCE(
+              NULLIF(CONCAT_WS(' - ', NULLIF(ue.course, ''), NULLIF(ue.college, '')), ''),
+              NULLIF(ue.college, ''), 
+              NULLIF(ue.course, ''), 
+              NULLIF(ue.qualification, ''), 
+              NULLIF(u.course, ''), 
+              NULLIF(u.class, '')
+            ) AS display_education
+          FROM users u 
+          LEFT JOIN role r ON u.role_id = r.id
+          LEFT JOIN organization_type ot ON u.organization_type_id = ot.id
+          LEFT JOIN (
+            SELECT ue1.user_id, ue1.qualification, ue1.course, ue1.college
+            FROM user_education ue1
+            INNER JOIN (
+              SELECT user_id, MAX(id) AS max_id
+              FROM user_education
+              WHERE is_deleted = 0
+              GROUP BY user_id
+            ) latest ON ue1.id = latest.max_id
+          ) ue ON u.id = ue.user_id
+          LEFT JOIN (SELECT userId, COUNT(*) AS applications_count FROM applied_jobs GROUP BY userId) aj ON aj.userId = u.id
+          ${filterWhere}
+          ${orderByClause}
+        `;
+
+        const [rows] = await pool.query(dataQuery, filterParams);
+        return rows;
+      };
+
+      const [stats, users] = await Promise.all([fetchStats(), fetchUsersRows()]);
+
+      // Derive totalCount directly from stats (which shares exact same filters) without an extra COUNT(*) query
+      let totalCount = 0;
+      if (isPaginated && stats) {
+        if (status === 'Active') totalCount = stats.active;
+        else if (status === 'Pending' || status === 'Disabled') totalCount = stats.pending;
+        else if (status === 'Complete' || status === 'Completed') totalCount = stats.completed;
+        else if (status === 'Uncompleted' || status === 'Incomplete') totalCount = stats.uncompleted;
+        else if (status === 'New Registered' || status === 'Recent' || status === 'Recently Registered' || status === 'Registered') totalCount = stats.new_registered;
+        else if (status === 'Last Login' || status === 'Login') totalCount = stats.last_login;
+        else totalCount = stats.total;
       }
 
-      const [users] = await pool.query(dataQuery, dataQueryParams);
-
-      const formattedUsers = users.map(user => ({
-        ...user,
-        resume: user.has_resume ? 'Resume' : null,
-        last_active: user.last_active || user.updated_date || user.created_date,
-        last_login: user.last_login || user.created_date,
-        profile_completion: Number(user.profile_completion || 0),
-        skills: (() => {
-          try {
-            return user.skills ? JSON.parse(user.skills) : [];
-          } catch (e) {
-            return user.skills
-              ? user.skills.split(",").map(s => s.replace(/['"]+/g, "").trim())
-              : [];
+      const formattedUsers = users.map(user => {
+        let profileImage = user.profile_image || null;
+        if (profileImage && profileImage.startsWith('/api/users/profile-image/') && user.updated_date) {
+          const ts = Date.parse(user.updated_date);
+          if (!Number.isNaN(ts)) {
+            profileImage = `${profileImage}?v=${Math.floor(ts / 1000)}`;
           }
-        })(),
-      }));
+        }
+        return {
+          ...user,
+          profile_image: profileImage,
+          resume: user.has_resume ? 'Resume' : null,
+          last_active: user.last_active || user.updated_date || user.created_date,
+          last_login: user.last_login || user.created_date,
+          profile_completion: Number(user.profile_completion || 0),
+          skills: (() => {
+            try {
+              return user.skills ? JSON.parse(user.skills) : [];
+            } catch (e) {
+              return user.skills
+                ? user.skills.split(",").map(s => s.replace(/['"]+/g, "").trim())
+                : [];
+            }
+          })(),
+        };
+      });
 
-      if (page && limit) {
+      if (isPaginated) {
         return {
           users: formattedUsers,
           total: totalCount,
-          totalPages: Math.ceil(totalCount / limit),
-          currentPage: parseInt(page),
+          totalPages: Math.ceil(totalCount / parsedLimit),
+          currentPage: parsedPage,
           stats: {
             total: stats.total || 0,
             active: stats.active || 0,

@@ -1,6 +1,9 @@
 const jwt = require("jsonwebtoken");
 const pool = require("../config/dbConfig");
 
+const LAST_ACTIVE_THROTTLE_MS = 60 * 1000;
+const lastActiveUpdateMap = new Map();
+
 const convertUTCDateToLocalDate = (date) => {
   var newDate = new Date(date.getTime() + date.getTimezoneOffset() * 60 * 1000);
 
@@ -60,7 +63,13 @@ const verifyToken = (req, res, next) => {
           });
         }
         req.user = { ...decoded, ...user };
-        pool.query("UPDATE users SET last_active = NOW() WHERE id = ?", [decoded.id]).catch(() => {});
+        const now = Date.now();
+        const prevUpdate = lastActiveUpdateMap.get(decoded.id) || 0;
+        if (now - prevUpdate >= LAST_ACTIVE_THROTTLE_MS) {
+          if (lastActiveUpdateMap.size > 5000) lastActiveUpdateMap.clear();
+          lastActiveUpdateMap.set(decoded.id, now);
+          pool.query("UPDATE users SET last_active = NOW() WHERE id = ?", [decoded.id]).catch(() => {});
+        }
       } else {
         req.user = decoded;
       }

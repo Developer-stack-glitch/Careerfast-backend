@@ -2,9 +2,76 @@ const pool = require("../config/dbConfig");
 const bcrypt = require("bcrypt");
 const xlsx = require("xlsx");
 const UserModel = require("../models/UserModel");
+const { sendBulkCandidateWelcomeEmail } = require("../models/EmailModel");
 const { parseCandidateFile } = require("../utils/candidateFileParser");
 
 const DEFAULT_CANDIDATE_PASSWORD = "CareerFast@2026";
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const isDeliverableEmail = (email) =>
+  Boolean(email && EMAIL_REGEX.test(email) && !email.endsWith("@careerfast.local"));
+
+const buildCandidateEmailPayload = (c, { email, firstName, lastName, password = null, isUpdate = false, mode = null, profileCompletion = null }) => {
+  const expDisplay =
+    c.experince_type === "Experience"
+      ? `${c.total_years || 0} yr(s)${c.total_months && c.total_months !== "0" ? ` ${c.total_months} mo(s)` : ""}`
+      : c.experince_type || (isUpdate || mode === "existing" ? "" : "Fresher");
+  const eduDisplay =
+    [c.education?.course, c.education?.college].filter(Boolean).join(" - ") ||
+    c.education?.qualification ||
+    "";
+
+  return {
+    email,
+    first_name: firstName,
+    last_name: lastName,
+    password,
+    headline: c.headline || "",
+    location: c.location || "",
+    experience: expDisplay,
+    education: eduDisplay,
+    skills: Array.isArray(c.skills) ? c.skills : [],
+    profileCompletion,
+    isUpdate,
+    mode,
+  };
+};
+
+const dispatchBulkCandidateEmails = (emailQueue) => {
+  if (!Array.isArray(emailQueue) || emailQueue.length === 0) return;
+
+  setImmediate(async () => {
+    let sent = 0;
+    let failed = 0;
+    for (let idx = 0; idx < emailQueue.length; idx++) {
+      const payload = emailQueue[idx];
+      try {
+        const res = await sendBulkCandidateWelcomeEmail(payload);
+        if (res && res.success) {
+          sent++;
+        } else {
+          failed++;
+          if (res && res.quotaExceeded) {
+            console.warn(
+              `[BulkUploadEmail] Stopping batch early due to Gmail daily sending quota at ${sent} sent (${emailQueue.length - idx - 1} remaining skipped).`
+            );
+            break;
+          }
+        }
+      } catch (err) {
+        failed++;
+        console.error(`[BulkUploadEmail] Failed for ${payload.email}:`, err.message);
+      }
+      // Pace sends (~1.1s apart) to respect Gmail SMTP rate limits
+      if (idx < emailQueue.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1100));
+      }
+    }
+    console.log(
+      `[BulkUploadEmail] Background dispatch completed: ${sent} sent, ${failed} failed out of ${emailQueue.length}.`
+    );
+  });
+};
 
 const BulkCandidateUploadController = {
   /**
@@ -132,6 +199,13 @@ const BulkCandidateUploadController = {
         req.body.updateExisting === 1 ||
         req.body.updateExisting === "1";
 
+      const shouldSendEmail =
+        req.body.sendEmail === undefined ||
+        (req.body.sendEmail !== false &&
+          req.body.sendEmail !== "false" &&
+          req.body.sendEmail !== 0 &&
+          req.body.sendEmail !== "0");
+
       const requestedSource = req.body.source || "auto";
 
       // 1. Support either raw file upload OR pre-parsed candidates JSON
@@ -161,19 +235,27 @@ const BulkCandidateUploadController = {
 
       // Fetch existing candidates to build fast index
       const [existingUsers] = await pool.query(
-        "SELECT id, email, phone FROM users WHERE role_id = 2"
+        "SELECT id, email, phone, first_name, last_name, profile_completion FROM users WHERE role_id = 2"
       );
 
       const emailToIdMap = new Map();
       const phoneToIdMap = new Map();
+      const existingUserMap = new Map();
 
       existingUsers.forEach((u) => {
-        if (u.email) {
-          emailToIdMap.set(u.email.toLowerCase().trim(), u.id);
+        const dbEmail = u.email ? u.email.toLowerCase().trim() : "";
+        if (dbEmail) {
+          emailToIdMap.set(dbEmail, u.id);
         }
         if (u.phone) {
           phoneToIdMap.set(String(u.phone).slice(-10), u.id);
         }
+        existingUserMap.set(u.id, {
+          email: dbEmail,
+          first_name: u.first_name || "",
+          last_name: u.last_name || "",
+          profile_completion: u.profile_completion !== null && u.profile_completion !== undefined ? Number(u.profile_completion) : null,
+        });
       });
 
       let insertedCount = 0;
@@ -182,6 +264,16 @@ const BulkCandidateUploadController = {
       let errorCount = 0;
       const errors = [];
       const insertedUserIds = [];
+      const emailQueue = [];
+      const queuedEmails = new Set();
+
+      const enqueueCandidateEmail = (c, opts) => {
+        if (!shouldSendEmail) return;
+        const targetEmail = (opts.email || "").toLowerCase().trim();
+        if (!isDeliverableEmail(targetEmail) || queuedEmails.has(targetEmail)) return;
+        queuedEmails.add(targetEmail);
+        emailQueue.push(buildCandidateEmailPayload(c, { ...opts, email: targetEmail }));
+      };
 
       for (let i = 0; i < candidates.length; i++) {
         const c = candidates[i];
@@ -200,7 +292,18 @@ const BulkCandidateUploadController = {
           null;
 
         if (existingId) {
+          const existingUser = existingUserMap.get(existingId) || {};
+          const duplicateEmail = isDeliverableEmail(emailLower) ? emailLower : existingUser.email;
+
           if (!updateExisting) {
+            enqueueCandidateEmail(c, {
+              email: duplicateEmail,
+              firstName: c.first_name || existingUser.first_name || "",
+              lastName: c.last_name || existingUser.last_name || "",
+              profileCompletion: existingUser.profile_completion,
+              isUpdate: false,
+              mode: "existing",
+            });
             skippedCount++;
             continue;
           }
@@ -318,7 +421,17 @@ const BulkCandidateUploadController = {
             }
 
             await UserModel.recalculateProfileCompletion(existingId);
+            const [[updatedRow]] = await pool.query("SELECT profile_completion FROM users WHERE id = ?", [existingId]);
             updatedCount++;
+
+            enqueueCandidateEmail(c, {
+              email: duplicateEmail,
+              firstName: c.first_name || existingUser.first_name || "",
+              lastName: c.last_name || existingUser.last_name || "",
+              profileCompletion: updatedRow ? Number(updatedRow.profile_completion) : existingUser.profile_completion,
+              isUpdate: true,
+              mode: "updated",
+            });
           } catch (updateErr) {
             console.error(`Error updating candidate #${i + 1}:`, updateErr.message);
             errorCount++;
@@ -424,7 +537,18 @@ const BulkCandidateUploadController = {
 
             // Recalculate candidate profile completion
             await UserModel.recalculateProfileCompletion(newUserId);
+            const [[newRow]] = await pool.query("SELECT profile_completion FROM users WHERE id = ?", [newUserId]);
             insertedCount++;
+
+            enqueueCandidateEmail(c, {
+              email,
+              firstName,
+              lastName,
+              password: DEFAULT_CANDIDATE_PASSWORD,
+              profileCompletion: newRow ? Number(newRow.profile_completion) : null,
+              isUpdate: false,
+              mode: "new",
+            });
           } catch (insertErr) {
             console.error(`Error inserting candidate #${i + 1}:`, insertErr.message);
             errorCount++;
@@ -437,6 +561,10 @@ const BulkCandidateUploadController = {
         }
       }
 
+      if (shouldSendEmail && emailQueue.length > 0) {
+        dispatchBulkCandidateEmails(emailQueue);
+      }
+
       return res.status(200).json({
         success: true,
         message: `Bulk candidate upload finished: ${insertedCount} created, ${updatedCount} updated, ${skippedCount} skipped.`,
@@ -445,6 +573,7 @@ const BulkCandidateUploadController = {
           inserted: insertedCount,
           updated: updatedCount,
           skipped: skippedCount,
+          emailsQueued: shouldSendEmail ? emailQueue.length : 0,
           errors: errorCount,
           errorList: errors.slice(0, 10)
         }
