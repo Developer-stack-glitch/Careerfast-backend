@@ -12,6 +12,11 @@ const generateOTP = () => {
 const smtpHost = (process.env.SMTP_HOST || "gmail").trim();
 const smtpPort = Number(process.env.SMTP_PORT || 587);
 const isHostDomain = smtpHost.includes(".");
+const rawSmtpUser = (process.env.SMTP_USER || process.env.SMTP_FROM || "careerfastcontact@gmail.com").trim();
+const rawSmtpPass = (process.env.SMTP_PASS || "").trim();
+const normalizedSmtpPass = /^[a-zA-Z]{4}(?:\s+[a-zA-Z]{4}){3}$/.test(rawSmtpPass)
+  ? rawSmtpPass.replace(/\s+/g, "")
+  : rawSmtpPass;
 
 const transporter = nodemailer.createTransport({
   ...(isHostDomain
@@ -32,20 +37,33 @@ const transporter = nodemailer.createTransport({
   greetingTimeout: 15000,
   socketTimeout: 20000,
   auth: {
-    user: process.env.SMTP_USER || process.env.SMTP_FROM || "careerfastcontact@gmail.com",
-    pass: process.env.SMTP_PASS,
+    user: rawSmtpUser,
+    pass: normalizedSmtpPass,
   },
 });
 
+const maskEmail = (email) => {
+  const parts = String(email || "").split("@");
+  if (parts.length !== 2) return "(unset)";
+  return `${parts[0].slice(0, 2)}***@${parts[1]}`;
+};
+
 const verifyEmailTransport = async () => {
-  if (!process.env.SMTP_PASS) {
-    return { ok: false, error: "SMTP_PASS is not configured on the server." };
+  if (!normalizedSmtpPass) {
+    return { ok: false, error: `SMTP_PASS is not configured on the server (user: ${maskEmail(rawSmtpUser)}).` };
   }
   try {
     await transporter.verify();
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: err?.message || "SMTP connection verification failed" };
+    const msg = err?.message || "SMTP connection verification failed";
+    if (/535|5\.7\.8|BadCredentials|Invalid login/i.test(msg)) {
+      return {
+        ok: false,
+        error: `Gmail rejected SMTP login for ${maskEmail(rawSmtpUser)}. Check production .env SMTP_USER and use a valid 16-character Google App Password in SMTP_PASS. (${msg})`,
+      };
+    }
+    return { ok: false, error: msg };
   }
 };
 
