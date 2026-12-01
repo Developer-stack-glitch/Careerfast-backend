@@ -1514,10 +1514,37 @@ const JobsModel = {
         }
       }
 
-      if (filters.searchTerm) {
-        const searchTerm = `%${filters.searchTerm.toLowerCase()}%`;
-        whereClauses.push(`(LOWER(job_post.job_title) LIKE ? OR LOWER(COALESCE(NULLIF(job_post.company_name, ''), hr_profiles.company_name)) LIKE ?)`);
-        queryParams.push(searchTerm, searchTerm);
+      const buildSearchTermClause = (rawTerms, rawTermStr) => {
+        let terms = [];
+        if (Array.isArray(rawTerms) && rawTerms.length > 0) {
+          terms = rawTerms.map((t) => String(t || "").trim().toLowerCase()).filter(Boolean);
+        } else if (rawTermStr) {
+          terms = String(rawTermStr)
+            .split(",")
+            .map((t) => t.trim().toLowerCase())
+            .filter(Boolean);
+        }
+        if (terms.length === 0) return null;
+
+        const termClauses = [];
+        const termParams = [];
+        for (const term of terms) {
+          const pattern = `%${term}%`;
+          termClauses.push(
+            `(LOWER(job_post.job_title) LIKE ? OR LOWER(COALESCE(NULLIF(job_post.company_name, ''), hr_profiles.company_name)) LIKE ? OR LOWER(COALESCE(CAST(job_post.skills AS CHAR), '')) LIKE ?)`
+          );
+          termParams.push(pattern, pattern, pattern);
+        }
+        return {
+          clause: `(${termClauses.join(" OR ")})`,
+          params: termParams,
+        };
+      };
+
+      const searchTermFilter = buildSearchTermClause(filters.searchTerms, filters.searchTerm);
+      if (searchTermFilter) {
+        whereClauses.push(searchTermFilter.clause);
+        queryParams.push(...searchTermFilter.params);
       }
 
       if (filters.is_closed !== undefined && filters.is_closed !== null && filters.is_closed !== '') {
@@ -1545,7 +1572,7 @@ const JobsModel = {
       }
 
       // Check if hr_profiles or users join is needed in count and id query
-      const hasHrInWhere = Boolean(filters.searchTerm || (filters.companies && filters.companies.length > 0) || filters.sort_key === 'company_name');
+      const hasHrInWhere = Boolean(filters.searchTerm || (filters.searchTerms && filters.searchTerms.length > 0) || (filters.companies && filters.companies.length > 0) || filters.sort_key === 'company_name');
       const hasUsersInWhere = Boolean(filters.approval_status === 'auto_approved');
       const countQuery = `
         SELECT COUNT(*) as total 
@@ -1633,7 +1660,8 @@ const JobsModel = {
       };
 
       if (filters.include_stats) {
-        const statsKey = `${filters.start_date || ''}_${filters.end_date || ''}_${filters.searchTerm || ''}`;
+        const statsTermsKey = Array.isArray(filters.searchTerms) ? filters.searchTerms.join('|') : '';
+        const statsKey = `${filters.start_date || ''}_${filters.end_date || ''}_${filters.searchTerm || ''}_${statsTermsKey}`;
         const cached = adminStatsCache.get(statsKey);
         if (cached && (Date.now() - cached.timestamp < ADMIN_STATS_CACHE_TTL)) {
           globalStats = cached.data;
@@ -1650,10 +1678,9 @@ const JobsModel = {
             statsWhereClauses.push(`DATE(job_post.created_at) <= ?`);
             statsQueryParams.push(filters.end_date);
           }
-          if (filters.searchTerm) {
-            statsWhereClauses.push(`(LOWER(job_post.job_title) LIKE ? OR LOWER(COALESCE(NULLIF(job_post.company_name, ''), hr_profiles.company_name)) LIKE ?)`);
-            const searchPattern = `%${filters.searchTerm.toLowerCase()}%`;
-            statsQueryParams.push(searchPattern, searchPattern);
+          if (searchTermFilter) {
+            statsWhereClauses.push(searchTermFilter.clause);
+            statsQueryParams.push(...searchTermFilter.params);
           }
 
           const statsQuery = `

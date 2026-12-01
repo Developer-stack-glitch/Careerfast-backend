@@ -1143,6 +1143,7 @@ const getJobPosts = async (request, response) => {
   else if (body.gender) filters.diversity_hiring = [body.gender];
   if (body.experience_type) filters.experience_type = body.experience_type;
   if (body.searchTerm) filters.searchTerm = body.searchTerm;
+  if (Array.isArray(body.searchTerms) && body.searchTerms.length > 0) filters.searchTerms = body.searchTerms;
   if (Array.isArray(body.companies) && body.companies.length > 0) filters.companies = body.companies;
   if (body.is_closed !== undefined) filters.is_closed = body.is_closed;
   if (body.include_stats !== undefined) filters.include_stats = body.include_stats;
