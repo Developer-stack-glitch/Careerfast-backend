@@ -131,6 +131,13 @@ const submitWebsiteLead = async (req, res) => {
       forwardJsonWebhook(externalCrmUrl, leadPayload, "External websiteLead CRM"),
     ]);
 
+    if (!emailResult?.success) {
+      console.error("[WebsiteLead] Enquiry email failed:", emailResult?.error || "Unknown SMTP error");
+    }
+    if (!externalCrmUrl) {
+      console.warn("[WebsiteLead] WEBSITE_LEAD_CRM_URL is not configured in .env; external CRM forwarding skipped.");
+    }
+
     if (leadId) {
       pool
         .query(
@@ -140,10 +147,25 @@ const submitWebsiteLead = async (req, res) => {
         .catch(() => {});
     }
 
-    if (!leadId && !emailResult?.success && !crmResult?.ok) {
+    const anyExternalDelivered = Boolean(emailResult?.success || sheetResult?.ok || crmResult?.ok);
+
+    if (!leadId && !anyExternalDelivered) {
       return res.status(500).json({
         success: false,
         message: "Unable to process your request right now. Please try again.",
+      });
+    }
+
+    if (!anyExternalDelivered) {
+      return res.status(502).json({
+        success: false,
+        message: emailResult?.error
+          ? `Lead saved, but enquiry email delivery failed (${emailResult.error}).`
+          : "Lead saved, but neither enquiry email nor external CRM webhook succeeded.",
+        leadId,
+        emailSent: false,
+        sheetSynced: false,
+        crmSynced: false,
       });
     }
 

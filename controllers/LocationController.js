@@ -7,7 +7,7 @@
 const locationCache = new Map();
 const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes cache
 
-// Curated top metro & global tech hubs for default display
+// Curated top Indian tech & metro hubs for default display
 const DEFAULT_TOP_LOCATIONS = [
   { label: "Bangalore / Bengaluru", value: "Bangalore", mainText: "Bangalore / Bengaluru", subText: "Karnataka, India", city: "Bangalore", state: "Karnataka", country: "India", isTop: true },
   { label: "Chennai", value: "Chennai", mainText: "Chennai", subText: "Tamil Nadu, India", city: "Chennai", state: "Tamil Nadu", country: "India", isTop: true },
@@ -22,17 +22,14 @@ const DEFAULT_TOP_LOCATIONS = [
   { label: "Kolkata", value: "Kolkata", mainText: "Kolkata", subText: "West Bengal, India", city: "Kolkata", state: "West Bengal", country: "India", isTop: true },
   { label: "Ahmedabad", value: "Ahmedabad", mainText: "Ahmedabad", subText: "Gujarat, India", city: "Ahmedabad", state: "Gujarat", country: "India", isTop: true },
   { label: "Chandigarh", value: "Chandigarh", mainText: "Chandigarh", subText: "Punjab / Haryana, India", city: "Chandigarh", state: "Chandigarh", country: "India", isTop: true },
-  { label: "Trivandrum", value: "Trivandrum", mainText: "Trivandrum", subText: "Kerala, India", city: "Thiruvananthapuram", state: "Kerala", country: "India", isTop: true },
-  { label: "Dubai", value: "Dubai", mainText: "Dubai", subText: "United Arab Emirates", city: "Dubai", state: "Dubai", country: "United Arab Emirates", isTop: true },
-  { label: "Singapore", value: "Singapore", mainText: "Singapore", subText: "Singapore", city: "Singapore", state: "Singapore", country: "Singapore", isTop: true },
-  { label: "London", value: "London", mainText: "London", subText: "England, United Kingdom", city: "London", state: "England", country: "United Kingdom", isTop: true },
-  { label: "New York", value: "New York", mainText: "New York", subText: "United States", city: "New York", state: "New York", country: "United States", isTop: true },
-  { label: "San Francisco", value: "San Francisco", mainText: "San Francisco", subText: "California, United States", city: "San Francisco", state: "California", country: "United States", isTop: true },
-  { label: "Toronto", value: "Toronto", mainText: "Toronto", subText: "Ontario, Canada", city: "Toronto", state: "Ontario", country: "Canada", isTop: true },
-  { label: "Sydney", value: "Sydney", mainText: "Sydney", subText: "New South Wales, Australia", city: "Sydney", state: "New South Wales", country: "Australia", isTop: true },
-  { label: "Tokyo", value: "Tokyo", mainText: "Tokyo", subText: "Japan", city: "Tokyo", state: "Tokyo", country: "Japan", isTop: true },
-  { label: "Berlin", value: "Berlin", mainText: "Berlin", subText: "Germany", city: "Berlin", state: "Berlin", country: "Germany", isTop: true }
+  { label: "Trivandrum", value: "Trivandrum", mainText: "Trivandrum", subText: "Kerala, India", city: "Thiruvananthapuram", state: "Kerala", country: "India", isTop: true }
 ];
+
+function isIndianLocation(country = "", countryCode = "") {
+  const cc = String(countryCode || "").trim().toUpperCase();
+  const c = String(country || "").trim().toLowerCase();
+  return cc === "IN" || c === "india";
+}
 
 const noisyTypes = new Set([
   'bus_stop', 'waste_basket', 'bench', 'post_box', 'traffic_signals',
@@ -47,11 +44,17 @@ function parsePhotonFeatures(features) {
     const p = f.properties;
     if (!p || !p.name) return null;
     if (noisyTypes.has(p.osm_value)) return null;
+    if (!isIndianLocation(p.country, p.countrycode)) return null;
+
+    const isPlace = (p.osm_key === 'place' || p.osm_key === 'boundary' ||
+      ['city', 'town', 'village', 'suburb', 'neighbourhood', 'locality', 'district', 'state', 'province'].includes(p.osm_value)) &&
+      p.osm_value !== 'country';
+    if (!isPlace) return null;
 
     const name = p.name;
     const city = p.city && p.city.toLowerCase() !== name.toLowerCase() ? p.city : null;
     const state = p.state && p.state.toLowerCase() !== name.toLowerCase() ? p.state : null;
-    const country = p.country;
+    const country = p.country || 'India';
 
     const mainText = city ? `${name}, ${city}` : name;
     const subParts = [];
@@ -66,9 +69,6 @@ function parsePhotonFeatures(features) {
     if (country && !fullParts.includes(country)) fullParts.push(country);
     const fullLabel = fullParts.join(', ');
 
-    const isPlace = p.osm_key === 'place' || p.osm_key === 'boundary' ||
-      ['city', 'town', 'village', 'suburb', 'neighbourhood', 'locality', 'district', 'state', 'province', 'country'].includes(p.osm_value);
-
     return {
       label: fullLabel,
       value: fullLabel,
@@ -76,9 +76,9 @@ function parsePhotonFeatures(features) {
       subText: subText || country || '',
       city: city || name,
       state: state || '',
-      country: country || '',
+      country: country || 'India',
       type: p.osm_value || 'location',
-      isPlace: Boolean(isPlace)
+      isPlace: true
     };
   }).filter(Boolean);
 
@@ -116,12 +116,12 @@ async function fetchLocationsInternal(query = '') {
 
   let results = [];
 
-  // 1. Primary: Photon API (Fast, comprehensive OpenStreetMap worldwide data)
+  // 1. Primary: Photon API (OpenStreetMap India-scoped data)
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 4000);
 
-    const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lang=en&limit=25`;
+    const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lang=en&lat=20.5937&lon=78.9629&bbox=68.1,6.5,97.4,35.7&limit=40`;
     const response = await fetch(photonUrl, {
       signal: controller.signal,
       headers: {
@@ -138,13 +138,13 @@ async function fetchLocationsInternal(query = '') {
     console.warn("Photon search failed or timed out:", err.message);
   }
 
-  // 2. Fallback: OpenStreetMap Nominatim
+  // 2. Fallback: OpenStreetMap Nominatim (India only)
   if (!results || results.length === 0) {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 3500);
 
-      const nominatimUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&addressdetails=1&limit=10`;
+      const nominatimUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&countrycodes=in&format=json&addressdetails=1&limit=10`;
       const response = await fetch(nominatimUrl, {
         signal: controller.signal,
         headers: {
@@ -157,31 +157,37 @@ async function fetchLocationsInternal(query = '') {
       if (response.ok) {
         const data = await response.json();
         if (Array.isArray(data)) {
-          results = data.map(item => {
-            const addr = item.address || {};
-            const name = item.name || addr.city || addr.town || addr.village || addr.suburb || item.display_name.split(',')[0];
-            const city = addr.city || addr.town || addr.county;
-            const state = addr.state;
-            const country = addr.country;
+          results = data
+            .filter(item => {
+              if (!isIndianLocation(item.address?.country, item.address?.country_code)) return false;
+              const isGeoPlace = item.class === 'place' || item.class === 'boundary';
+              return isGeoPlace && item.type !== 'country';
+            })
+            .map(item => {
+              const addr = item.address || {};
+              const name = item.name || addr.city || addr.town || addr.village || addr.suburb || item.display_name.split(',')[0];
+              const city = addr.city || addr.town || addr.village || addr.suburb;
+              const state = addr.state;
+              const country = addr.country || 'India';
 
-            const fullParts = [name];
-            if (city && city.toLowerCase() !== name.toLowerCase()) fullParts.push(city);
-            if (state && state.toLowerCase() !== name.toLowerCase()) fullParts.push(state);
-            if (country && country.toLowerCase() !== name.toLowerCase()) fullParts.push(country);
-            const fullLabel = fullParts.join(', ');
+              const fullParts = [name];
+              if (city && city.toLowerCase() !== name.toLowerCase()) fullParts.push(city);
+              if (state && state.toLowerCase() !== name.toLowerCase()) fullParts.push(state);
+              if (country && country.toLowerCase() !== name.toLowerCase()) fullParts.push(country);
+              const fullLabel = fullParts.join(', ');
 
-            return {
-              label: fullLabel,
-              value: fullLabel,
-              mainText: name,
-              subText: [state, country].filter(Boolean).join(', '),
-              city: city || name,
-              state: state || '',
-              country: country || '',
-              type: item.type || 'place',
-              isPlace: true
-            };
-          });
+              return {
+                label: fullLabel,
+                value: fullLabel,
+                mainText: name,
+                subText: [state, country].filter(Boolean).join(', '),
+                city: name || city,
+                state: state || '',
+                country: country || 'India',
+                type: item.type || 'place',
+                isPlace: true
+              };
+            });
         }
       }
     } catch (nomErr) {
@@ -196,24 +202,6 @@ async function fetchLocationsInternal(query = '') {
       item.label.toLowerCase().includes(qLower) ||
       item.mainText.toLowerCase().includes(qLower)
     );
-  }
-
-  // Always allow the user's typed term as a selectable custom option if not already present
-  const qLower = q.toLowerCase();
-  const hasExact = results.some(r => r.value.toLowerCase() === qLower || r.mainText.toLowerCase() === qLower);
-  if (!hasExact && q.length >= 2) {
-    const titleCased = q.charAt(0).toUpperCase() + q.slice(1);
-    results.unshift({
-      label: titleCased,
-      value: titleCased,
-      mainText: titleCased,
-      subText: "Custom Location",
-      city: titleCased,
-      state: "",
-      country: "",
-      type: "custom",
-      isPlace: true
-    });
   }
 
   // Cache the result
