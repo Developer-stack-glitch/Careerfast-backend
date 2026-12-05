@@ -25,14 +25,20 @@ const ensureWebsiteLeadsTable = async () => {
   leadsTableInitialized = true;
 };
 
+const DEFAULT_WEBSITE_LEAD_CRM_URL = "https://actecrm.com/api/websiteLead";
+
 const forwardJsonWebhook = async (url, payload, label) => {
   if (!url) return { skipped: true, ok: false };
   try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal: controller.signal,
     });
+    clearTimeout(timeout);
     if (!res.ok) {
       const text = await res.text().catch(() => "");
       console.warn(`[WebsiteLead] ${label} returned HTTP ${res.status}: ${text.slice(0, 200)}`);
@@ -123,7 +129,7 @@ const submitWebsiteLead = async (req, res) => {
       process.env.GOOGLE_SHEET_WEBHOOK_URL ||
       process.env.COURSE_LEAD_SHEET_WEBHOOK_URL ||
       "";
-    const externalCrmUrl = process.env.WEBSITE_LEAD_CRM_URL || "";
+    const externalCrmUrl = (process.env.WEBSITE_LEAD_CRM_URL || DEFAULT_WEBSITE_LEAD_CRM_URL).trim();
 
     const [emailResult, sheetResult, crmResult] = await Promise.all([
       EmailModel.sendWebsiteLeadEmail(leadPayload),
@@ -134,8 +140,8 @@ const submitWebsiteLead = async (req, res) => {
     if (!emailResult?.success) {
       console.error("[WebsiteLead] Enquiry email failed:", emailResult?.error || "Unknown SMTP error");
     }
-    if (!externalCrmUrl) {
-      console.warn("[WebsiteLead] WEBSITE_LEAD_CRM_URL is not configured in .env; external CRM forwarding skipped.");
+    if (!crmResult?.ok) {
+      console.error("[WebsiteLead] External CRM forwarding failed:", crmResult?.error || `HTTP ${crmResult?.status || "unknown"}`);
     }
 
     if (leadId) {
@@ -159,13 +165,12 @@ const submitWebsiteLead = async (req, res) => {
     if (!anyExternalDelivered) {
       return res.status(502).json({
         success: false,
-        message: emailResult?.error
-          ? `Lead saved, but enquiry email delivery failed (${emailResult.error}).`
-          : "Lead saved, but neither enquiry email nor external CRM webhook succeeded.",
+        message: "Your enquiry was saved, but email/CRM delivery failed on the server. Please try again later or call +91 76691 00251.",
         leadId,
         emailSent: false,
         sheetSynced: false,
         crmSynced: false,
+        debugError: emailResult?.error || null,
       });
     }
 
