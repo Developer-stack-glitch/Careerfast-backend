@@ -10,9 +10,39 @@ let cachedFilterOptions = null;
 let filterOptionsExpiry = 0;
 const FILTER_OPTIONS_TTL = 10 * 60 * 1000;
 
+// Short-TTL LRU cache for identical candidate searches (TTL: 20 seconds, max 80 entries)
+const searchResultCache = new Map();
+const SEARCH_CACHE_TTL = 20 * 1000;
+const SEARCH_CACHE_MAX = 80;
+
+const invalidateSearchCache = () => {
+  searchResultCache.clear();
+};
+
+// Cached check for generated summary columns (profile_image_src, resume_src) on users
+let summaryColumnsAvailable = null;
+const hasSummaryColumns = async () => {
+  if (summaryColumnsAvailable !== null) return summaryColumnsAvailable;
+  try {
+    const [cols] = await pool.query("SHOW COLUMNS FROM users LIKE 'profile_image_src'");
+    summaryColumnsAvailable = cols.length > 0;
+  } catch (_) {
+    summaryColumnsAvailable = false;
+  }
+  return summaryColumnsAvailable;
+};
+
 const CandidateSearchModel = {
+  invalidateSearchCache,
   searchCandidates: async (params) => {
     try {
+      const cacheKey = JSON.stringify(params);
+      const cachedSearch = searchResultCache.get(cacheKey);
+      if (cachedSearch && Date.now() < cachedSearch.expiry) {
+        return cachedSearch.data;
+      }
+
+      const useSummaryCols = await hasSummaryColumns();
       const {
         search = "",
         keywordWithinResults = "",
@@ -347,9 +377,13 @@ const CandidateSearchModel = {
         }
       }
 
-      // Has Resume
+      // Has Resume (uses indexed generated resume_src when available to avoid LOB reads)
       if (hasResume) {
-        whereClauses.push(`u.resume IS NOT NULL AND u.resume != '' AND u.resume != 'null'`);
+        if (useSummaryCols) {
+          whereClauses.push(`u.resume_src IS NOT NULL`);
+        } else {
+          whereClauses.push(`u.resume IS NOT NULL AND u.resume != '' AND u.resume != 'null'`);
+        }
       }
 
       // Verified Email
@@ -399,13 +433,7 @@ const CandidateSearchModel = {
 
       const whereSQL = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(' AND ')}` : "";
 
-      // 1. FAST COUNT: Direct COUNT on indexed ID without creating massive derived tables
-      const countQuery = `SELECT COUNT(*) as total FROM users u${whereSQL}`;
-      const [countResult] = await pool.query(countQuery, queryParams);
-      const totalCount = countResult[0]?.total || 0;
-
-      // 2. Sorting
-      const dataQueryParams = [...queryParams];
+      // 1. Sorting & Pagination
       let orderByClause = " ORDER BY COALESCE(u.last_active, u.updated_date, u.created_date) DESC, u.id DESC";
       if (sortBy === "Oldest" || sortBy === "Oldest First") {
         orderByClause = " ORDER BY u.created_date ASC, u.id ASC";
@@ -423,79 +451,104 @@ const CandidateSearchModel = {
         orderByClause = " ORDER BY COALESCE(u.last_active, u.updated_date, u.created_date) DESC, u.id DESC";
       }
 
-      // Pagination
       const parsedLimit = parseInt(limit, 10) || 40;
       const parsedPage = parseInt(page, 10) || 1;
       const offset = (parsedPage - 1) * parsedLimit;
 
-      const candidateColumns = `
-        u.id, u.role_id, u.first_name, u.last_name, u.phone_code, u.phone,
-        u.email, u.gender, u.is_email_verified,
-        (CASE 
-          WHEN u.profile_image IS NULL OR u.profile_image = '' OR u.profile_image = 'null' THEN NULL 
-          WHEN u.profile_image LIKE 'http%' OR u.profile_image LIKE '/uploads/%' THEN u.profile_image 
-          ELSE CONCAT('/api/users/profile-image/', u.id) 
-        END) as profile_image,
-        (CASE 
-          WHEN u.resume IS NULL OR u.resume = '' OR u.resume = 'null' THEN NULL 
-          WHEN u.resume LIKE 'http%' OR u.resume LIKE '/uploads/%' THEN u.resume 
-          ELSE CONCAT('/api/users/resume/', u.id) 
-        END) as resume,
-        (u.resume IS NOT NULL AND u.resume != '' AND u.resume != 'null') as has_resume,
-        u.about, u.skills, u.organization, u.user_type, u.class, u.course,
-        u.start_year, u.end_year, u.experince_type, u.total_years, u.total_months,
-        u.location, u.organization_type_id, u.is_active, u.created_date,
-        u.updated_date, u.banner_color, u.banner_image, u.last_active,
-        u.preferred_job_type
-      `;
+      // 2. DEFERRED JOIN (Phase 1): Fetch matching IDs + total count + overall counts in parallel
+      // Selecting only u.id avoids scanning/sorting multi-megabyte LONGTEXT LOB columns (profile_image, resume)
+      const idQuery = `SELECT u.id FROM users u${whereSQL} ${orderByClause} LIMIT ? OFFSET ?`;
+      const countQuery = `SELECT COUNT(*) as total FROM users u${whereSQL}`;
 
-      const dataQuery = `
-        SELECT ${candidateColumns}
-        FROM users u${whereSQL}
-        ${orderByClause}
-        LIMIT ? OFFSET ?
-      `;
-      dataQueryParams.push(parsedLimit, offset);
+      const needOverallCounts = !(cachedCounts && Date.now() < countsExpiry);
+      const overallCountsPromise = needOverallCounts
+        ? pool.query(`
+            SELECT 
+              COUNT(*) as totalEmployees,
+              SUM(CASE WHEN is_active = 1 OR is_active IS NULL THEN 1 ELSE 0 END) as activeEmployees
+            FROM users 
+            WHERE role_id = 2
+          `).catch(() => [null])
+        : Promise.resolve([null]);
 
-      // Fetch candidate records
-      const [candidates] = await pool.query(dataQuery, dataQueryParams);
+      const [[idRows], [countResult], [overallCountRows]] = await Promise.all([
+        pool.query(idQuery, [...queryParams, parsedLimit, offset]),
+        pool.query(countQuery, queryParams),
+        overallCountsPromise
+      ]);
 
-      // 3. Batched fetch of user_professional, user_education, and folder items
-      const candidateIds = candidates.map(c => c.id);
+      const totalCount = countResult[0]?.total || 0;
+      const candidateIds = idRows.map(r => r.id);
+
+      let totalAllEmployees = totalCount;
+      let totalActiveEmployees = totalCount;
+      if (needOverallCounts && overallCountRows && overallCountRows[0]) {
+        totalAllEmployees = Number(overallCountRows[0].totalEmployees) || totalCount;
+        totalActiveEmployees = Number(overallCountRows[0].activeEmployees) || totalCount;
+        cachedCounts = { totalEmployees: totalAllEmployees, activeEmployees: totalActiveEmployees };
+        countsExpiry = Date.now() + COUNTS_TTL;
+      } else if (cachedCounts) {
+        totalAllEmployees = cachedCounts.totalEmployees;
+        totalActiveEmployees = cachedCounts.activeEmployees;
+      }
+
+      // 3. DEFERRED JOIN (Phase 2): Fetch full candidate columns & related tables ONLY for the <= 40 page IDs in parallel
+      const candidateColumns = useSummaryCols
+        ? `
+          u.id, u.role_id, u.first_name, u.last_name, u.phone_code, u.phone,
+          u.email, u.gender, u.is_email_verified,
+          u.profile_image_src,
+          u.resume_src,
+          u.about, u.skills, u.organization, u.user_type, u.class, u.course,
+          u.start_year, u.end_year, u.experince_type, u.total_years, u.total_months,
+          u.location, u.organization_type_id, u.is_active, u.created_date,
+          u.updated_date, u.banner_color, u.last_active,
+          u.preferred_job_type
+        `
+        : `
+          u.id, u.role_id, u.first_name, u.last_name, u.phone_code, u.phone,
+          u.email, u.gender, u.is_email_verified,
+          (CASE 
+            WHEN u.profile_image IS NULL OR u.profile_image = '' OR u.profile_image = 'null' THEN NULL 
+            WHEN u.profile_image LIKE 'http%' OR u.profile_image LIKE '/uploads/%' THEN u.profile_image 
+            ELSE CONCAT('/api/users/profile-image/', u.id) 
+          END) as profile_image,
+          (CASE 
+            WHEN u.resume IS NULL OR u.resume = '' OR u.resume = 'null' THEN NULL 
+            WHEN u.resume LIKE 'http%' OR u.resume LIKE '/uploads/%' THEN u.resume 
+            ELSE CONCAT('/api/users/resume/', u.id) 
+          END) as resume,
+          (u.resume IS NOT NULL AND u.resume != '' AND u.resume != 'null') as has_resume,
+          u.about, u.skills, u.organization, u.user_type, u.class, u.course,
+          u.start_year, u.end_year, u.experince_type, u.total_years, u.total_months,
+          u.location, u.organization_type_id, u.is_active, u.created_date,
+          u.updated_date, u.banner_color, u.last_active,
+          u.preferred_job_type
+        `;
+
+      let candidates = [];
       const profListMap = {};
       const eduMap = {};
       const folderMap = {};
 
       if (candidateIds.length > 0) {
-        const [allProf] = await pool.query(
-          `SELECT user_id, job_title, company_name, designation, currently_working 
-           FROM user_professional 
-           WHERE user_id IN (?) AND is_deleted = 0 
-           ORDER BY currently_working DESC, id DESC`,
-          [candidateIds]
-        );
-        allProf.forEach(row => {
-          if (!profListMap[row.user_id]) {
-            profListMap[row.user_id] = [];
-          }
-          profListMap[row.user_id].push(row);
-        });
-
-        const [allEdu] = await pool.query(
-          `SELECT user_id, qualification, course, specialization, college, percentage, cgpa 
-           FROM user_education 
-           WHERE user_id IN (?) AND is_deleted = 0 
-           ORDER BY id DESC`,
-          [candidateIds]
-        );
-        allEdu.forEach(row => {
-          if (!eduMap[row.user_id]) {
-            eduMap[row.user_id] = row;
-          }
-        });
-
-        try {
-          const [allFolderItems] = await pool.query(
+        const [[rawCandidates], [allProf], [allEdu], [allFolderItems]] = await Promise.all([
+          pool.query(`SELECT ${candidateColumns} FROM users u WHERE u.id IN (?)`, [candidateIds]),
+          pool.query(
+            `SELECT user_id, job_title, company_name, designation, currently_working 
+             FROM user_professional 
+             WHERE user_id IN (?) AND is_deleted = 0 
+             ORDER BY currently_working DESC, id DESC`,
+            [candidateIds]
+          ),
+          pool.query(
+            `SELECT user_id, qualification, course, specialization, college, percentage, cgpa 
+             FROM user_education 
+             WHERE user_id IN (?) AND is_deleted = 0 
+             ORDER BY id DESC`,
+            [candidateIds]
+          ),
+          pool.query(
             `SELECT cfi.candidate_id, cfi.folder_id, cfi.stage, cfi.created_at as saved_at,
                     cf.name as folder_name, u.first_name as recruiter_first_name, u.last_name as recruiter_last_name
              FROM candidate_folder_items cfi
@@ -504,20 +557,59 @@ const CandidateSearchModel = {
              WHERE cfi.candidate_id IN (?)
              ORDER BY cfi.id DESC`,
             [candidateIds]
-          );
-          allFolderItems.forEach(item => {
-            if (!folderMap[item.candidate_id]) folderMap[item.candidate_id] = [];
-            folderMap[item.candidate_id].push({
-              folder_id: item.folder_id,
-              folder_name: item.folder_name,
-              stage: item.stage || 'prospect',
-              saved_at: item.saved_at,
-              saved_by: (item.recruiter_first_name ? `${item.recruiter_first_name} ${item.recruiter_last_name || ''}` : '').trim() || 'Recruiter'
-            });
+          ).catch(fErr => {
+            console.error("Error fetching candidate folders:", fErr);
+            return [[]];
+          })
+        ]);
+
+        // Restore exact sort order from Phase 1 idRows
+        const candidateById = new Map(rawCandidates.map(row => [row.id, row]));
+        candidates = candidateIds.map(id => {
+          const row = candidateById.get(id);
+          if (!row) return null;
+          if (useSummaryCols) {
+            const profileImg = row.profile_image_src === '__BLOB__'
+              ? `/api/users/profile-image/${row.id}`
+              : (row.profile_image_src || null);
+            const resumeVal = row.resume_src === '__BLOB__'
+              ? `/api/users/resume/${row.id}`
+              : (row.resume_src || null);
+            const { profile_image_src, resume_src, ...rest } = row;
+            return {
+              ...rest,
+              profile_image: profileImg,
+              resume: resumeVal,
+              has_resume: row.resume_src ? 1 : 0,
+              banner_image: null
+            };
+          }
+          return { ...row, banner_image: null };
+        }).filter(Boolean);
+
+        allProf.forEach(row => {
+          if (!profListMap[row.user_id]) {
+            profListMap[row.user_id] = [];
+          }
+          profListMap[row.user_id].push(row);
+        });
+
+        allEdu.forEach(row => {
+          if (!eduMap[row.user_id]) {
+            eduMap[row.user_id] = row;
+          }
+        });
+
+        allFolderItems.forEach(item => {
+          if (!folderMap[item.candidate_id]) folderMap[item.candidate_id] = [];
+          folderMap[item.candidate_id].push({
+            folder_id: item.folder_id,
+            folder_name: item.folder_name,
+            stage: item.stage || 'prospect',
+            saved_at: item.saved_at,
+            saved_by: (item.recruiter_first_name ? `${item.recruiter_first_name} ${item.recruiter_last_name || ''}` : '').trim() || 'Recruiter'
           });
-        } catch (fErr) {
-          console.error("Error fetching candidate folders:", fErr);
-        }
+        });
       }
 
       // Format candidates in-memory without extra DB queries
@@ -656,33 +748,7 @@ const CandidateSearchModel = {
         };
       });
 
-      // 4. Overall candidate counts with in-memory TTL caching (60s)
-      let totalAllEmployees = totalCount;
-      let totalActiveEmployees = totalCount;
-      try {
-        if (cachedCounts && Date.now() < countsExpiry) {
-          totalAllEmployees = cachedCounts.totalEmployees;
-          totalActiveEmployees = cachedCounts.activeEmployees;
-        } else {
-          const [overallCounts] = await pool.query(`
-            SELECT 
-              COUNT(*) as totalEmployees,
-              SUM(CASE WHEN is_active = 1 OR is_active IS NULL THEN 1 ELSE 0 END) as activeEmployees
-            FROM users 
-            WHERE role_id = 2
-          `);
-          if (overallCounts && overallCounts[0]) {
-            totalAllEmployees = Number(overallCounts[0].totalEmployees) || totalCount;
-            totalActiveEmployees = Number(overallCounts[0].activeEmployees) || totalCount;
-            cachedCounts = { totalEmployees: totalAllEmployees, activeEmployees: totalActiveEmployees };
-            countsExpiry = Date.now() + COUNTS_TTL;
-          }
-        }
-      } catch (err) {
-        console.error("Error fetching overall counts:", err);
-      }
-
-      return {
+      const responsePayload = {
         candidates: formattedCandidates,
         total: totalCount,
         totalPages: Math.ceil(totalCount / parsedLimit) || 1,
@@ -698,6 +764,15 @@ const CandidateSearchModel = {
         }
       };
 
+      // Cache result for 20s (evict oldest entry if cache is full)
+      if (searchResultCache.size >= SEARCH_CACHE_MAX) {
+        const oldestKey = searchResultCache.keys().next().value;
+        searchResultCache.delete(oldestKey);
+      }
+      searchResultCache.set(cacheKey, { data: responsePayload, expiry: Date.now() + SEARCH_CACHE_TTL });
+
+      return responsePayload;
+
     } catch (error) {
       throw new Error("Error in CandidateSearchModel.searchCandidates: " + error.message);
     }
@@ -710,12 +785,48 @@ const CandidateSearchModel = {
         return cachedFilterOptions;
       }
 
-      // Fetch available locations
-      const [locations] = await pool.query(`
-        SELECT DISTINCT location 
-        FROM users 
-        WHERE role_id = 2 AND location IS NOT NULL AND location != ''
-      `);
+      // Fetch all filter option datasets concurrently in parallel
+      const [
+        [locations],
+        [jobTitles],
+        [companiesResult],
+        [skillsResult],
+        cmRowsRes,
+        [coursesResult],
+        jobCatRes
+      ] = await Promise.all([
+        pool.query(`
+          SELECT DISTINCT location 
+          FROM users 
+          WHERE role_id = 2 AND location IS NOT NULL AND location != ''
+        `),
+        pool.query(`
+          SELECT DISTINCT job_title 
+          FROM user_professional 
+          WHERE is_deleted = 0 AND job_title IS NOT NULL AND job_title != ''
+        `),
+        pool.query(`
+          SELECT DISTINCT company_name FROM (
+            SELECT TRIM(company_name) as company_name FROM hr_profiles WHERE company_name IS NOT NULL AND TRIM(company_name) != ''
+            UNION
+            SELECT TRIM(company_name) as company_name FROM job_post WHERE company_name IS NOT NULL AND TRIM(company_name) != ''
+            UNION
+            SELECT TRIM(company_name) as company_name FROM user_professional WHERE is_deleted = 0 AND company_name IS NOT NULL AND TRIM(company_name) != ''
+          ) as all_companies
+          WHERE company_name IS NOT NULL AND company_name != ''
+          ORDER BY company_name ASC
+        `),
+        pool.query(`
+          SELECT skills FROM users WHERE role_id = 2 AND skills IS NOT NULL AND skills != ''
+        `),
+        pool.query('SELECT name FROM course_master WHERE is_deleted = 0 ORDER BY name ASC').catch(() => [[]]),
+        pool.query(`
+          SELECT DISTINCT course FROM users WHERE role_id = 2 AND course IS NOT NULL AND course != ''
+          UNION
+          SELECT DISTINCT course FROM user_education WHERE is_deleted = 0 AND course IS NOT NULL AND course != ''
+        `),
+        pool.query('SELECT category_name FROM job_categories WHERE category_name IS NOT NULL').catch(() => [[]])
+      ]);
 
       const standardLocations = [
         "Chennai", "Bengaluru", "Hyderabad", "Mumbai", "Delhi", "Pune", "Noida", "Gurugram", "Kolkata", "Ahmedabad", "Coimbatore", "Kochi", "Remote"
@@ -724,26 +835,6 @@ const CandidateSearchModel = {
         ...locations.map(l => l.location.trim()).filter(Boolean),
         ...standardLocations
       ])).sort();
-
-      // Fetch available job titles
-      const [jobTitles] = await pool.query(`
-        SELECT DISTINCT job_title 
-        FROM user_professional 
-        WHERE is_deleted = 0 AND job_title IS NOT NULL AND job_title != ''
-      `);
-
-      // Fetch ALL registered companies across the entire database (hr_profiles, job_post, user_professional)
-      const [companiesResult] = await pool.query(`
-        SELECT DISTINCT company_name FROM (
-          SELECT TRIM(company_name) as company_name FROM hr_profiles WHERE company_name IS NOT NULL AND TRIM(company_name) != ''
-          UNION
-          SELECT TRIM(company_name) as company_name FROM job_post WHERE company_name IS NOT NULL AND TRIM(company_name) != ''
-          UNION
-          SELECT TRIM(company_name) as company_name FROM user_professional WHERE is_deleted = 0 AND company_name IS NOT NULL AND TRIM(company_name) != ''
-        ) as all_companies
-        WHERE company_name IS NOT NULL AND company_name != ''
-        ORDER BY company_name ASC
-      `);
 
       // Top corporate/tech employers to guarantee comprehensive availability
       const standardEmployers = [
@@ -763,11 +854,6 @@ const CandidateSearchModel = {
         ...standardEmployers
       ])).sort();
 
-      // Fetch skills from users
-      const [skillsResult] = await pool.query(`
-        SELECT skills FROM users WHERE role_id = 2 AND skills IS NOT NULL AND skills != ''
-      `);
-      
       const allSkills = new Set();
       skillsResult.forEach(row => {
         try {
@@ -783,18 +869,8 @@ const CandidateSearchModel = {
         }
       });
 
-      // Fetch all courses / degrees from course_master, user_education, and users
-      let masterCourses = [];
-      try {
-        const [cmRows] = await pool.query('SELECT name FROM course_master WHERE is_deleted = 0 ORDER BY name ASC');
-        masterCourses = cmRows.map(r => r.name.trim()).filter(Boolean);
-      } catch (e) {}
-
-      const [coursesResult] = await pool.query(`
-        SELECT DISTINCT course FROM users WHERE role_id = 2 AND course IS NOT NULL AND course != ''
-        UNION
-        SELECT DISTINCT course FROM user_education WHERE is_deleted = 0 AND course IS NOT NULL AND course != ''
-      `);
+      const masterCourses = (cmRowsRes[0] || []).map(r => r.name?.trim()).filter(Boolean);
+      const dbCategories = (jobCatRes[0] || []).map(c => c.category_name?.trim()).filter(Boolean);
 
       const standardUG = [
         "B.Tech", "B.E.", "B.Sc", "B.Com", "BCA", "BBA", "BA", "LLB", "MBBS",
@@ -835,15 +911,6 @@ const CandidateSearchModel = {
         ...masterCourses,
         ...coursesResult.map(c => c.course?.trim()).filter(Boolean)
       ])).sort();
-
-      // Fetch job_categories from DB to incorporate into industry taxonomy
-      let dbCategories = [];
-      try {
-        const [jobCat] = await pool.query('SELECT category_name FROM job_categories WHERE category_name IS NOT NULL');
-        dbCategories = jobCat.map(c => c.category_name?.trim()).filter(Boolean);
-      } catch (e) {
-        dbCategories = [];
-      }
 
       // Comprehensive Real-World Industry Taxonomy
       const baseIndustries = [
@@ -1301,6 +1368,7 @@ const CandidateSearchModel = {
       params.push(folderId, recruiterId);
       const sql = `UPDATE candidate_folders SET ${sets.join(', ')} WHERE id = ? AND recruiter_id = ?`;
       await pool.query(sql, params);
+      invalidateSearchCache();
 
       const [rows] = await pool.query(`SELECT * FROM candidate_folders WHERE id = ? AND recruiter_id = ?`, [folderId, recruiterId]);
       return rows[0];
@@ -1319,6 +1387,7 @@ const CandidateSearchModel = {
       // Delete items and folder
       await pool.query(`DELETE FROM candidate_folder_items WHERE folder_id = ?`, [folderId]);
       await pool.query(`DELETE FROM candidate_folders WHERE id = ? AND recruiter_id = ?`, [folderId, recruiterId]);
+      invalidateSearchCache();
 
       return { success: true, message: "Folder deleted successfully" };
     } catch (error) {
@@ -1512,6 +1581,7 @@ const CandidateSearchModel = {
         `UPDATE candidate_folder_items SET stage = ? WHERE folder_id = ? AND candidate_id = ?`,
         [targetStage, folderId, candidateId]
       );
+      invalidateSearchCache();
       return { success: true, stage: targetStage };
     } catch (error) {
       throw new Error("Error updating candidate stage: " + error.message);
@@ -1525,6 +1595,7 @@ const CandidateSearchModel = {
       if (f.length === 0) throw new Error("Folder not found or unauthorized");
 
       await pool.query(`DELETE FROM candidate_folder_items WHERE folder_id = ? AND candidate_id = ?`, [folderId, candidateId]);
+      invalidateSearchCache();
       return { success: true, message: "Candidate removed from folder" };
     } catch (error) {
       throw new Error("Error removing candidate from folder: " + error.message);
@@ -1591,6 +1662,7 @@ const CandidateSearchModel = {
       const values = newCandidateIds.map(cId => [folderId, cId, stage]);
       const insertSql = `INSERT IGNORE INTO candidate_folder_items (folder_id, candidate_id, stage) VALUES ?`;
       await pool.query(insertSql, [values]);
+      invalidateSearchCache();
 
       // Get current total count in this folder
       const [countRows] = await pool.query(
@@ -1615,6 +1687,33 @@ const CandidateSearchModel = {
       };
     } catch (error) {
       throw new Error("Error adding candidates to folder: " + error.message);
+    }
+  },
+
+  warmCache: async () => {
+    try {
+      await Promise.all([
+        hasSummaryColumns(),
+        CandidateSearchModel.getFilterOptions(),
+        pool.query(`
+          SELECT 
+            COUNT(*) as totalEmployees,
+            SUM(CASE WHEN is_active = 1 OR is_active IS NULL THEN 1 ELSE 0 END) as activeEmployees
+          FROM users 
+          WHERE role_id = 2
+        `).then(([rows]) => {
+          if (rows && rows[0]) {
+            cachedCounts = {
+              totalEmployees: Number(rows[0].totalEmployees) || 0,
+              activeEmployees: Number(rows[0].activeEmployees) || 0
+            };
+            countsExpiry = Date.now() + COUNTS_TTL;
+          }
+        })
+      ]);
+      console.log("⚡ [CandidateSearch] Warmed filter options and count caches");
+    } catch (err) {
+      console.warn("⚠️ [CandidateSearch] Cache warm skipped:", err.message);
     }
   }
 };

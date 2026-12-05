@@ -93,5 +93,11 @@ process.on("uncaughtException", (error) => {
 const PORT = 3006;
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`⚡ Server running at http://0.0.0.0:${PORT}`);
+  setTimeout(() => {
+    try {
+      const CandidateSearchModel = require("./models/CandidateSearchModel");
+      CandidateSearchModel.warmCache();
+    } catch (_) {}
+  }, 1500);
 });
 

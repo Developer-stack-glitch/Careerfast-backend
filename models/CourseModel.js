@@ -53,7 +53,16 @@ const CourseModel = {
                 return { success: true, data: cached.data };
             }
 
-            let sql = "SELECT id, title, link, image, slug, category, created_at FROM courses ORDER BY id DESC";
+            let sql = `SELECT id, title,
+                COALESCE(
+                    NULLIF(TRIM(description), ''),
+                    CASE
+                        WHEN JSON_VALID(content) THEN NULLIF(NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(content, '$.aboutCourse.description'))), ''), 'null')
+                        ELSE NULL
+                    END,
+                    ''
+                ) AS description,
+                link, image, slug, category, created_at FROM courses ORDER BY id DESC`;
             const params = [];
             if (limit && !isNaN(limit)) {
                 sql += " LIMIT ?";

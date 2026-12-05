@@ -86,6 +86,96 @@ async function ensureDatabaseIndexes() {
     await ensureColumn("users", "last_login", "DATETIME NULL DEFAULT NULL");
     await ensureColumn("users", "last_active", "DATETIME NULL DEFAULT NULL");
 
+    // Replace slow GENERATED LOB-backed columns with regular summary columns + triggers so MariaDB never loads 16MB BLOBs during search
+    try {
+      const [genCols] = await pool.query(
+        `SHOW COLUMNS FROM users WHERE Field IN ('profile_image_src', 'resume_src') AND Extra LIKE '%GENERATED%'`
+      );
+      if (genCols.length > 0) {
+        try {
+          await pool.query(`DROP INDEX idx_users_role_resume ON users`).catch(() => {});
+          await pool.query(`ALTER TABLE users DROP COLUMN IF EXISTS profile_image_src, DROP COLUMN IF EXISTS resume_src`);
+          console.log("⚡ [DB Schema] Replaced generated LOB columns on users with regular summary columns");
+        } catch (dropErr) {
+          console.warn("⚠️ [DB Schema] Drop generated cols:", dropErr.message);
+        }
+      }
+    } catch (_) {}
+
+    const [addedImgCol] = await pool.query(`SHOW COLUMNS FROM users LIKE 'profile_image_src'`);
+    const [addedResCol] = await pool.query(`SHOW COLUMNS FROM users LIKE 'resume_src'`);
+    await ensureColumn("users", "profile_image_src", "VARCHAR(512) NULL DEFAULT NULL");
+    await ensureColumn("users", "resume_src", "VARCHAR(512) NULL DEFAULT NULL");
+
+    if (addedImgCol.length === 0 || addedResCol.length === 0) {
+      try {
+        await pool.query(`
+          UPDATE users SET
+            profile_image_src = CASE
+              WHEN profile_image IS NULL OR profile_image = '' OR profile_image = 'null' THEN NULL
+              WHEN profile_image LIKE 'http%' OR profile_image LIKE '/uploads/%' THEN LEFT(profile_image, 512)
+              ELSE '__BLOB__'
+            END,
+            resume_src = CASE
+              WHEN resume IS NULL OR resume = '' OR resume = 'null' THEN NULL
+              WHEN resume LIKE 'http%' OR resume LIKE '/uploads/%' THEN LEFT(resume, 512)
+              ELSE '__BLOB__'
+            END
+        `);
+        console.log("⚡ [DB Schema] Backfilled profile_image_src and resume_src on users");
+      } catch (bfErr) {
+        console.warn("⚠️ [DB Schema] Backfill warning:", bfErr.message);
+      }
+    }
+
+    try {
+      await pool.query(`DROP TRIGGER IF EXISTS trg_users_media_insert`);
+      await pool.query(`
+        CREATE TRIGGER trg_users_media_insert BEFORE INSERT ON users
+        FOR EACH ROW
+        BEGIN
+          SET NEW.profile_image_src = CASE
+            WHEN NEW.profile_image IS NULL OR NEW.profile_image = '' OR NEW.profile_image = 'null' THEN NULL
+            WHEN NEW.profile_image LIKE 'http%' OR NEW.profile_image LIKE '/uploads/%' THEN LEFT(NEW.profile_image, 512)
+            ELSE '__BLOB__'
+          END;
+          SET NEW.resume_src = CASE
+            WHEN NEW.resume IS NULL OR NEW.resume = '' OR NEW.resume = 'null' THEN NULL
+            WHEN NEW.resume LIKE 'http%' OR NEW.resume LIKE '/uploads/%' THEN LEFT(NEW.resume, 512)
+            ELSE '__BLOB__'
+          END;
+        END
+      `);
+      await pool.query(`DROP TRIGGER IF EXISTS trg_users_media_update`);
+      await pool.query(`
+        CREATE TRIGGER trg_users_media_update BEFORE UPDATE ON users
+        FOR EACH ROW
+        BEGIN
+          IF NOT (NEW.profile_image <=> OLD.profile_image) THEN
+            SET NEW.profile_image_src = CASE
+              WHEN NEW.profile_image IS NULL OR NEW.profile_image = '' OR NEW.profile_image = 'null' THEN NULL
+              WHEN NEW.profile_image LIKE 'http%' OR NEW.profile_image LIKE '/uploads/%' THEN LEFT(NEW.profile_image, 512)
+              ELSE '__BLOB__'
+            END;
+          END IF;
+          IF NOT (NEW.resume <=> OLD.resume) THEN
+            SET NEW.resume_src = CASE
+              WHEN NEW.resume IS NULL OR NEW.resume = '' OR NEW.resume = 'null' THEN NULL
+              WHEN NEW.resume LIKE 'http%' OR NEW.resume LIKE '/uploads/%' THEN LEFT(NEW.resume, 512)
+              ELSE '__BLOB__'
+            END;
+          END IF;
+        END
+      `);
+    } catch (trgErr) {
+      console.warn("⚠️ [DB Schema] Trigger setup skipped:", trgErr.message);
+    }
+
+    await ensureIndex("users", "idx_users_role_resume", "role_id, resume_src(20)");
+
+    // candidate_folder_items index for fast candidate lookup
+    await ensureIndex("candidate_folder_items", "idx_cfi_candidate", "candidate_id");
+
     // job_post columns
     await ensureColumn("job_post", "approval_status", "VARCHAR(50) DEFAULT 'approved'");
     await ensureColumn("job_post", "approved_at", "DATETIME NULL");
@@ -130,6 +220,9 @@ async function ensureDatabaseIndexes() {
     await ensureColumn("subscription_usage", "whatsapp_messages_sent", "INT NOT NULL DEFAULT 0");
     await ensureColumn("subscription_usage", "whatsapp_used", "INT NOT NULL DEFAULT 0");
     await ensureColumn("subscription_usage", "excel_downloads_used", "INT NOT NULL DEFAULT 0");
+
+    // blogs columns
+    await ensureColumn("blogs", "category", "VARCHAR(100) NULL DEFAULT 'Career Advice'");
 
     // Initialize Support Tickets tables and demo data if needed
     try {

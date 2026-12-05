@@ -1276,8 +1276,7 @@ const sendApplicationConfirmationEmail = async ({
   }
 
   try {
-    const isProduction = process.env.NODE_ENV === "production";
-    const frontendUrl = process.env.FRONTEND_URL || (isProduction ? "https://careerfast.in" : "http://localhost:3000");
+    const frontendUrl = (process.env.FRONTEND_URL || "https://careerfast.in").replace(/\/+$/, "");
     const currentYear = new Date().getFullYear();
     const dashboardUrl = `${frontendUrl}/candidate-profile/applied`;
     const jobPortalUrl = `${frontendUrl}/job-portal`;
@@ -2431,6 +2430,103 @@ const sendBulkCandidateWelcomeEmail = async ({
   }
 };
 
+const sendWebsiteLeadEmail = async (leadData = {}) => {
+  try {
+    const {
+      name = "",
+      phone = "",
+      email = "",
+      course = "",
+      comments = "",
+      location = "",
+      training = "",
+      domain_origin = "careerfast.in",
+      corporate_training = "No",
+    } = leadData;
+
+    const recipient = process.env.LEAD_NOTIFY_EMAIL || "careerfastcontact@gmail.com";
+    const safeCourse = escapeHtml(course || "Course Counselling Enquiry");
+    const safeName = escapeHtml(name || "Not provided");
+    const safePhone = escapeHtml(phone || "Not provided");
+    const safeEmail = escapeHtml(email || "Not provided");
+    const safeTraining = escapeHtml(training || "Not specified");
+    const safeLocation = escapeHtml(location || "Not specified");
+    const safeCorporate = escapeHtml(corporate_training || "No");
+    const safeDomain = escapeHtml(domain_origin || "careerfast.in");
+    const safeComments = escapeHtml(comments || "No message provided");
+    const submittedAt = new Date().toLocaleString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    });
+
+    const subject = `New Website Lead (${domain_origin || "careerfast.in"}) - ${course || name || "Course Enquiry"}`;
+    const htmlContent = `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <style>
+          body { font-family: Arial, sans-serif; line-height: 1.6; color: #1e293b; background: #f8fafc; margin: 0; padding: 20px; }
+          .container { max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 10px; overflow: hidden; border: 1px solid #e2e8f0; }
+          .header { background: linear-gradient(135deg, #f97316 0%, #ea580c 100%); color: #ffffff; padding: 22px 24px; }
+          .header h2 { margin: 0; font-size: 20px; }
+          .content { padding: 24px; }
+          table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+          td { padding: 10px 8px; border-bottom: 1px solid #e2e8f0; font-size: 14px; vertical-align: top; }
+          td.label { width: 170px; font-weight: 700; color: #475569; }
+          .message-box { background: #fff7ed; border-left: 4px solid #f97316; padding: 12px 14px; border-radius: 4px; margin-top: 16px; white-space: pre-wrap; font-size: 14px; }
+          .footer { background: #f8fafc; padding: 14px 24px; text-align: center; font-size: 12px; color: #64748b; border-top: 1px solid #e2e8f0; }
+        </style>
+      </head>
+      <body>
+        <div class="container">
+          <div class="header">
+            <h2>New Course Counselling / Callback Lead</h2>
+          </div>
+          <div class="content">
+            <p style="margin-top: 0;">A new enquiry was submitted on <strong>${safeDomain}</strong>.</p>
+            <table>
+              <tr><td class="label">Name</td><td>${safeName}</td></tr>
+              <tr><td class="label">Phone</td><td>${safePhone}</td></tr>
+              <tr><td class="label">Email</td><td>${safeEmail}</td></tr>
+              <tr><td class="label">Course</td><td>${safeCourse}</td></tr>
+              <tr><td class="label">Training Mode</td><td>${safeTraining}</td></tr>
+              <tr><td class="label">Location</td><td>${safeLocation}</td></tr>
+              <tr><td class="label">Corporate Training</td><td>${safeCorporate}</td></tr>
+              <tr><td class="label">Domain Origin</td><td>${safeDomain}</td></tr>
+              <tr><td class="label">Submitted At</td><td>${escapeHtml(submittedAt)} IST</td></tr>
+            </table>
+            <div class="message-box"><strong>Comments / Message:</strong><br/>${safeComments}</div>
+          </div>
+          <div class="footer">
+            CareerFast Lead Notification &bull; Sent to ${escapeHtml(recipient)}
+          </div>
+        </div>
+      </body>
+      </html>
+    `;
+
+    const mailOptions = {
+      from: `"CareerFast Leads" <${process.env.SMTP_FROM || process.env.SMTP_USER || "careerfastcontact@gmail.com"}>`,
+      replyTo: email && email.includes("@") ? email : undefined,
+      to: recipient,
+      subject,
+      html: htmlContent,
+    };
+
+    const info = await transporter.sendMail(mailOptions);
+    console.log(`[EmailModel] Website lead email sent to ${recipient}:`, info?.messageId);
+    return { success: true, messageId: info?.messageId };
+  } catch (error) {
+    console.error("[EmailModel] Error sending website lead email:", error);
+    return { success: false, error: error.message };
+  }
+};
+
 module.exports = {
   verifyEmailTransport,
   sendJobNviteEmail,
@@ -2441,6 +2537,7 @@ module.exports = {
   sendApplicationConfirmationEmail,
   sendCompetitionRegistrationEmail,
   sendMentorQueryEmail,
+  sendWebsiteLeadEmail,
   sendTeamMemberInviteEmail,
   sendCandidateWelcomeEmail,
   sendBulkCandidateWelcomeEmail,

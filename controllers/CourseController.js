@@ -10,12 +10,25 @@ const generateSlug = (text) => {
         .replace(/^-+|-+$/g, '');
 };
 
+const cleanDescriptionText = (rawText, maxLen = 300) => {
+    if (!rawText) return "";
+    return String(rawText)
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&nbsp;/gi, " ")
+        .replace(/&amp;/gi, "&")
+        .replace(/&#39;/g, "'")
+        .replace(/&quot;/gi, '"')
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, maxLen);
+};
+
 const extractCleanDescription = (content, fallback = "") => {
     try {
         if (!content) return fallback;
         const parsed = typeof content === 'string' ? JSON.parse(content) : content;
         if (parsed?.aboutCourse?.description) {
-            return String(parsed.aboutCourse.description).replace(/<[^>]+>/g, '').trim().slice(0, 300);
+            return cleanDescriptionText(parsed.aboutCourse.description, 300);
         }
     } catch (e) { }
     return fallback;
@@ -111,6 +124,7 @@ const getCourses = async (req, res) => {
                 }
                 return {
                     ...course,
+                    description: cleanDescriptionText(course.description, 300),
                     content: parsedContent
                 };
             });

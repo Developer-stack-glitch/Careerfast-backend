@@ -1,4 +1,24 @@
+const zlib = require("zlib");
 const CandidateSearchModel = require("../models/CandidateSearchModel");
+
+const sendCompressedJson = (req, res, statusCode, payload) => {
+  const acceptEncoding = String(req.headers["accept-encoding"] || "");
+  if (!acceptEncoding.includes("gzip")) {
+    return res.status(statusCode).json(payload);
+  }
+  const jsonBuf = Buffer.from(JSON.stringify(payload), "utf8");
+  if (jsonBuf.length < 1024) {
+    return res.status(statusCode).type("application/json").send(jsonBuf);
+  }
+  zlib.gzip(jsonBuf, (err, compressed) => {
+    if (err) {
+      return res.status(statusCode).type("application/json").send(jsonBuf);
+    }
+    res.setHeader("Content-Encoding", "gzip");
+    res.setHeader("Vary", "Accept-Encoding");
+    return res.status(statusCode).type("application/json").send(compressed);
+  });
+};
 
 const CandidateSearchController = {
   searchCandidates: async (req, res) => {
@@ -64,7 +84,7 @@ const CandidateSearchController = {
 
       const result = await CandidateSearchModel.searchCandidates(params);
 
-      return res.status(200).json({
+      return sendCompressedJson(req, res, 200, {
         success: true,
         message: "Candidates fetched successfully",
         data: result
@@ -83,7 +103,7 @@ const CandidateSearchController = {
     try {
       const result = await CandidateSearchModel.getFilterOptions();
 
-      return res.status(200).json({
+      return sendCompressedJson(req, res, 200, {
         success: true,
         message: "Filter options fetched successfully",
         data: result

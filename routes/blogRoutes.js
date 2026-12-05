@@ -7,22 +7,22 @@ const {
     deleteBlog,
     getBlogImage
 } = require("../controllers/blogController");
-const { verifyToken, verifySuperAdmin } = require("../Validation/Validation");
+const { verifyToken, verifyRecruiterOrAdmin } = require("../Validation/Validation");
 
 const router = express.Router();
 
-// Create
-router.post("/add", verifyToken, verifySuperAdmin, addBlog);
+// Create (HR Portal Recruiters & Admins - unlimited access)
+router.post("/add", verifyToken, verifyRecruiterOrAdmin, addBlog);
 
-// Update
-router.put("/update/:id", verifyToken, verifySuperAdmin, updateBlog);
+// Update (Blog author in HR Portal or Admin)
+router.put("/update/:id", verifyToken, verifyRecruiterOrAdmin, updateBlog);
 
-// Read
+// Read (Public)
 router.get("/all-blogs", getBlogs);
 router.get("/image/:id", getBlogImage);
 router.get("/:id", getBlogById);
 
-// Delete
-router.delete("/delete/:id", verifyToken, verifySuperAdmin, deleteBlog);
+// Delete (Blog author in HR Portal or Admin)
+router.delete("/delete/:id", verifyToken, verifyRecruiterOrAdmin, deleteBlog);
 
 module.exports = router;

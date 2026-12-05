@@ -1352,6 +1352,51 @@ const JobsModel = {
         queryParams.push(filters.experience_type);
       }
 
+      // specific years of experience filter
+      if (filters.experience !== undefined && filters.experience !== null && String(filters.experience).trim() !== '') {
+        const expRaw = String(filters.experience).trim();
+        const cleanExpr = `REGEXP_REPLACE(COALESCE(job_post.experience_required, ''), '[^0-9+-]', '')`;
+        if (expRaw === '0' || expRaw.toLowerCase() === 'fresher') {
+          whereClauses.push(`(
+            LOWER(COALESCE(job_post.experience_type, '')) = 'fresher'
+            OR (${cleanExpr} REGEXP '^0($|[-+])')
+          )`);
+        } else if (expRaw.endsWith('+')) {
+          const minVal = parseInt(expRaw, 10);
+          if (!isNaN(minVal)) {
+            whereClauses.push(`(
+              (${cleanExpr} REGEXP '^[0-9]+-[0-9]+$' AND CAST(SUBSTRING_INDEX(${cleanExpr}, '-', -1) AS UNSIGNED) < 100 AND CAST(SUBSTRING_INDEX(${cleanExpr}, '-', -1) AS UNSIGNED) >= ?)
+              OR (${cleanExpr} REGEXP '^[0-9]+[+]$' AND CAST(REPLACE(${cleanExpr}, '+', '') AS UNSIGNED) < 100)
+              OR (${cleanExpr} REGEXP '^[0-9]+$' AND CAST(${cleanExpr} AS UNSIGNED) < 100 AND CAST(${cleanExpr} AS UNSIGNED) >= ?)
+            )`);
+            queryParams.push(minVal, minVal);
+          }
+        } else {
+          const expNum = parseInt(expRaw, 10);
+          if (!isNaN(expNum)) {
+            whereClauses.push(`(
+              (${cleanExpr} REGEXP '^[0-9]+-[0-9]+$' AND CAST(SUBSTRING_INDEX(${cleanExpr}, '-', 1) AS UNSIGNED) < 100 AND CAST(SUBSTRING_INDEX(${cleanExpr}, '-', -1) AS UNSIGNED) < 100 AND CAST(SUBSTRING_INDEX(${cleanExpr}, '-', 1) AS UNSIGNED) <= ? AND CAST(SUBSTRING_INDEX(${cleanExpr}, '-', -1) AS UNSIGNED) >= ?)
+              OR (${cleanExpr} REGEXP '^[0-9]+[+]$' AND CAST(REPLACE(${cleanExpr}, '+', '') AS UNSIGNED) < 100 AND CAST(REPLACE(${cleanExpr}, '+', '') AS UNSIGNED) <= ?)
+              OR (${cleanExpr} REGEXP '^[0-9]+$' AND CAST(${cleanExpr} AS UNSIGNED) < 100 AND CAST(${cleanExpr} AS UNSIGNED) = ?)
+            )`);
+            queryParams.push(expNum, expNum, expNum, expNum);
+          }
+        }
+      }
+
+      // internship duration filter (in months / duration_period)
+      if (filters.duration_period) {
+        const dur = String(filters.duration_period).trim().toLowerCase();
+        if (dur) {
+          whereClauses.push(`(
+            JSON_SEARCH(LOWER(IF(JSON_VALID(job_post.duration_period), job_post.duration_period, '[]')), 'one', ?) IS NOT NULL
+            OR LOWER(COALESCE(job_post.duration_period, '')) = ?
+            OR LOWER(COALESCE(job_post.duration_period, '')) LIKE ?
+          )`);
+          queryParams.push(dur, dur, `%"${dur}"%`);
+        }
+      }
+
       // Company filter
       if (filters.companies && filters.companies.length > 0) {
         const COMPANY_ALIASES = {
@@ -1392,11 +1437,21 @@ const JobsModel = {
 
         // Filter out any empty/null values and expand aliases (e.g. "Bangalore / Bengaluru")
         const expandedTerms = new Set();
+        const LOCATION_ALIASES = {
+          "bangalore": ["bangalore", "bengaluru"],
+          "bengaluru": ["bengaluru", "bangalore"],
+          "gurgaon": ["gurgaon", "gurugram"],
+          "gurugram": ["gurugram", "gurgaon"],
+        };
         rawLocations.forEach((loc) => {
           if (!loc || typeof loc !== "string") return;
           const trimmed = loc.trim();
           if (!trimmed) return;
-          expandedTerms.add(trimmed.toLowerCase());
+          const lower = trimmed.toLowerCase();
+          expandedTerms.add(lower);
+          if (LOCATION_ALIASES[lower]) {
+            LOCATION_ALIASES[lower].forEach((alias) => expandedTerms.add(alias));
+          }
           const cleaned = trimmed.replace(/\([^)]*\)/g, "").trim();
           if (cleaned && cleaned.length >= 2) expandedTerms.add(cleaned.toLowerCase());
           if (trimmed.includes("/")) {

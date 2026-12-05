@@ -1,38 +1,69 @@
 const pool = require("../config/dbConfig");
 
+let categoryColumnEnsured = false;
+const ensureCategoryColumn = async () => {
+    if (categoryColumnEnsured) return true;
+    try {
+        const [cols] = await pool.query(`SHOW COLUMNS FROM blogs LIKE 'category'`);
+        if (cols.length === 0) {
+            await pool.query(`ALTER TABLE blogs ADD COLUMN category VARCHAR(100) NULL DEFAULT 'Career Advice'`);
+        }
+        categoryColumnEnsured = true;
+        return true;
+    } catch (err) {
+        console.warn("⚠️ [Blogs] Could not verify category column:", err.message);
+        return false;
+    }
+};
+
+const stripHtml = (html = "") =>
+    String(html)
+        .replace(/<[^>]*>/g, " ")
+        .replace(/&nbsp;/g, " ")
+        .trim();
+
+const validateBase64ImageSize = (blogImage) => {
+    if (!blogImage || typeof blogImage !== "string") return true;
+    if (!blogImage.startsWith("data:")) return true;
+    const base64Length = blogImage.length * (3 / 4);
+    const maxSize = 5 * 1024 * 1024; // 5MB
+    return base64Length <= maxSize;
+};
+
 // =============================
-// ➕ Add Blog
+// ➕ Add Blog (Unlimited for HR / Recruiters & Admins)
 // =============================
 exports.addBlog = async (req, res) => {
     try {
-        const { blogTitle, overview, blogImage, author, readingTime, blogDescription, userId } = req.body;
+        await ensureCategoryColumn();
+        const { blogTitle, overview, blogImage, author, readingTime, blogDescription, category, userId } = req.body;
+        const effectiveUserId = req.user?.id || userId;
 
-        if (!blogTitle || !overview || !blogDescription || !blogImage) {
-            return res.status(400).json({ message: "Missing required fields" });
-        }
-        // Validate image size (Base64 size check)
-        const base64Length = blogImage.length * (3 / 4); // approx bytes
-        const maxSize = 1.5 * 1024 * 1024; // 1.5MB
-
-        if (base64Length > maxSize) {
-            return res.status(400).json({ message: "Image must be less than 1.5MB" });
+        if (!effectiveUserId) {
+            return res.status(401).json({ message: "Unauthorized: User session not found" });
         }
 
-        const sql = `
-    INSERT INTO blogs 
-    (blogTitle, overview, blogImage, author, readingTime, blogDescription, userId) 
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-`;
+        if (!blogTitle?.trim() || !overview?.trim() || !stripHtml(blogDescription) || !blogImage) {
+            return res.status(400).json({ message: "Missing required fields (title, overview, content, and featured image are required)" });
+        }
 
-        const [result] = await pool.execute(sql, [
-            blogTitle,
-            overview,
-            blogImage,
-            author,
-            readingTime,
-            blogDescription,
-            userId,
-        ]);
+        if (!validateBase64ImageSize(blogImage)) {
+            return res.status(400).json({ message: "Featured image must be less than 5MB" });
+        }
+
+        const finalCategory = (category && String(category).trim()) || "Career Advice";
+        const finalAuthor = (author && String(author).trim()) || "CareerFast Team";
+        const finalReadingTime = (readingTime && String(readingTime).trim()) || "5 min";
+
+        const sql = categoryColumnEnsured
+            ? `INSERT INTO blogs (blogTitle, overview, blogImage, author, readingTime, blogDescription, category, userId) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+            : `INSERT INTO blogs (blogTitle, overview, blogImage, author, readingTime, blogDescription, userId) VALUES (?, ?, ?, ?, ?, ?, ?)`;
+
+        const params = categoryColumnEnsured
+            ? [blogTitle.trim(), overview.trim(), blogImage, finalAuthor, finalReadingTime, blogDescription, finalCategory, effectiveUserId]
+            : [blogTitle.trim(), overview.trim(), blogImage, finalAuthor, finalReadingTime, blogDescription, effectiveUserId];
+
+        const [result] = await pool.execute(sql, params);
 
         return res.status(200).json({
             message: "Blog added successfully",
@@ -50,49 +81,49 @@ exports.addBlog = async (req, res) => {
 // =============================
 exports.updateBlog = async (req, res) => {
     try {
+        await ensureCategoryColumn();
         const blogId = req.params.id;
-        const { blogTitle, overview, blogImage, author, readingTime, blogDescription, userId } = req.body;
+        const { blogTitle, overview, blogImage, author, readingTime, blogDescription, category, userId } = req.body;
+        const effectiveUserId = req.user?.id || userId;
 
-        if (!userId) {
+        if (!effectiveUserId) {
             return res.status(401).json({ message: "Unauthorized: No User ID provided" });
         }
 
-        // Check if the blog belongs to the user
         const [existing] = await pool.execute("SELECT userId, blogImage FROM blogs WHERE id = ?", [blogId]);
         if (existing.length === 0) {
             return res.status(404).json({ message: "Blog not found" });
         }
 
-        if (Number(existing[0].userId) !== Number(userId)) {
+        const isAdmin = Number(req.user?.role_id) === 1;
+        if (!isAdmin && Number(existing[0].userId) !== Number(effectiveUserId)) {
             return res.status(403).json({ message: "Forbidden: You are not the author of this blog" });
         }
 
         let finalImage = blogImage;
-        if (blogImage && (blogImage.startsWith("/api/blogs/image/") || blogImage.includes("/api/blogs/image/"))) {
+        if (!blogImage || (blogImage.startsWith("/api/blogs/image/") || blogImage.includes("/api/blogs/image/"))) {
             finalImage = existing[0].blogImage;
+        } else if (!validateBase64ImageSize(blogImage)) {
+            return res.status(400).json({ message: "Featured image must be less than 5MB" });
         }
 
-        const sql = `
-  UPDATE blogs SET 
-    blogTitle=?, 
-    overview=?, 
-    blogImage=?, 
-    author=?, 
-    readingTime=?, 
-    blogDescription=?, 
-    updatedDate=NOW()
-  WHERE id=?
-`;
+        if (!blogTitle?.trim() || !overview?.trim() || !stripHtml(blogDescription)) {
+            return res.status(400).json({ message: "Title, overview, and blog content are required" });
+        }
 
-        await pool.execute(sql, [
-            blogTitle,
-            overview,
-            finalImage,
-            author,
-            readingTime,
-            blogDescription,
-            blogId,
-        ]);
+        const finalCategory = (category && String(category).trim()) || "Career Advice";
+        const finalAuthor = (author && String(author).trim()) || "CareerFast Team";
+        const finalReadingTime = (readingTime && String(readingTime).trim()) || "5 min";
+
+        const sql = categoryColumnEnsured
+            ? `UPDATE blogs SET blogTitle=?, overview=?, blogImage=?, author=?, readingTime=?, blogDescription=?, category=?, updatedDate=NOW() WHERE id=?`
+            : `UPDATE blogs SET blogTitle=?, overview=?, blogImage=?, author=?, readingTime=?, blogDescription=?, updatedDate=NOW() WHERE id=?`;
+
+        const params = categoryColumnEnsured
+            ? [blogTitle.trim(), overview.trim(), finalImage, finalAuthor, finalReadingTime, blogDescription, finalCategory, blogId]
+            : [blogTitle.trim(), overview.trim(), finalImage, finalAuthor, finalReadingTime, blogDescription, blogId];
+
+        await pool.execute(sql, params);
 
         return res.status(200).json({
             message: "Blog updated successfully",
@@ -110,11 +141,25 @@ exports.updateBlog = async (req, res) => {
 // =============================
 exports.getBlogs = async (req, res) => {
     try {
-        const sql = `SELECT id, blogTitle, overview, author, readingTime, createdDate, updatedDate, userId FROM blogs ORDER BY createdDate DESC`;
-        const [rows] = await pool.execute(sql);
+        await ensureCategoryColumn();
+        const { userId } = req.query;
+
+        const categorySelect = categoryColumnEnsured ? ", category" : "";
+        let sql = `SELECT id, blogTitle, overview, author, readingTime, createdDate, updatedDate, userId${categorySelect} FROM blogs`;
+        const params = [];
+
+        if (userId) {
+            sql += ` WHERE userId = ?`;
+            params.push(userId);
+        }
+
+        sql += ` ORDER BY createdDate DESC`;
+
+        const [rows] = await pool.execute(sql, params);
 
         const mapped = rows.map(row => ({
             ...row,
+            category: row.category || "Career Advice",
             blogImage: `/api/blogs/image/${row.id}?t=${row.updatedDate ? new Date(row.updatedDate).getTime() : ''}`
         }));
 
@@ -162,13 +207,17 @@ exports.getBlogImage = async (req, res) => {
 // =============================
 exports.getBlogById = async (req, res) => {
     try {
+        await ensureCategoryColumn();
         const sql = `SELECT * FROM blogs WHERE id = ?`;
         const [rows] = await pool.execute(sql, [req.params.id]);
 
         if (rows.length === 0)
             return res.status(404).json({ message: "Blog not found" });
 
-        return res.status(200).json(rows[0]);
+        return res.status(200).json({
+            ...rows[0],
+            category: rows[0].category || "Career Advice",
+        });
 
     } catch (error) {
         console.error("Error fetching blog:", error);
@@ -183,31 +232,26 @@ exports.getBlogById = async (req, res) => {
 exports.deleteBlog = async (req, res) => {
     try {
         const { id } = req.params;
-        const { userId } = req.body;
+        const effectiveUserId = req.user?.id || req.body?.userId;
 
-        if (!userId) {
+        if (!effectiveUserId) {
             return res.status(401).json({ message: "Unauthorized: No User ID provided" });
         }
 
-        // Check if the blog belongs to the user
         const [existing] = await pool.execute("SELECT userId FROM blogs WHERE id = ?", [id]);
         if (existing.length === 0) {
             return res.status(404).json({ message: "Blog not found" });
         }
 
-        if (Number(existing[0].userId) !== Number(userId)) {
+        const isAdmin = Number(req.user?.role_id) === 1;
+        if (!isAdmin && Number(existing[0].userId) !== Number(effectiveUserId)) {
             return res.status(403).json({ message: "Forbidden: You are not the author of this blog" });
         }
 
-        console.log(`🗑 Request to delete blog ID: ${id} by user: ${userId}`);
-        
         const sql = `DELETE FROM blogs WHERE id = ?`;
         const [result] = await pool.execute(sql, [id]);
 
-        console.log("✅ Delete result:", result);
-
         if (result.affectedRows === 0) {
-            console.warn(`⚠️ No blog found with ID: ${id}`);
             return res.status(404).json({ message: "Blog not found" });
         }
 
@@ -218,4 +262,3 @@ exports.deleteBlog = async (req, res) => {
         return res.status(500).json({ message: "Internal server error" });
     }
 };
-

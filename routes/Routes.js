@@ -11,6 +11,7 @@ const { verifyToken, verifySuperAdmin, verifyRecruiterOrAdmin } = require("../Va
 const { authLimiter, otpLimiter } = require("../middlewares/rateLimiter");
 const JobsController = require("../controllers/JobsController");
 const EmailController = require("../controllers/EmailController");
+const WebsiteLeadController = require("../controllers/WebsiteLeadController");
 const NotificationController = require("../controllers/NotificationController");
 const BillingPlanController = require("../controllers/BillingPlanController");
 const SettingsController = require("../controllers/SettingsController");
@@ -304,6 +305,7 @@ router.put("/updateProject", verifyToken, JobsController.updateProject);
 router.post("/VerifyEmail", EmailController.VerifyEmail);
 router.post("/competitionRegistration", EmailController.sendCompetitionRegistration);
 router.post("/mentorQuery", EmailController.sendMentorQuery);
+router.post("/websiteLead", WebsiteLeadController.submitWebsiteLead);
 router.put("/updateResume", verifyToken, upload.single("resume"), JobsController.updateResume);
 router.put("/updateSkills", verifyToken, JobsController.updateSkills);
 router.put("/updateVisibility", verifyToken, JobsController.updateVisibility);
