@@ -1797,7 +1797,7 @@ const sendJobNviteEmail = async ({
       logoSrc = "cid:careerfastlogo";
     }
 
-    const emailSubject = `⚡ Job Nvite: ${jobTitle} at ${companyName || "Top Employer"}`;
+    const emailSubject = `⚡ Job Cfast: ${jobTitle} at ${companyName || "Top Employer"}`;
 
     const htmlContent = `
 <!DOCTYPE html>
@@ -1826,7 +1826,7 @@ const sendJobNviteEmail = async ({
                   </td>
                   <td valign="middle" align="right">
                     <div style="display: inline-block; background: linear-gradient(135deg, #7c3aed 0%, #4f46e5 100%); color: #ffffff; font-size: 11px; font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase; padding: 6px 14px; border-radius: 9999px; box-shadow: 0 2px 8px rgba(124, 58, 237, 0.25);">
-                      ⚡ JOB NVITE
+                      ⚡ JOB CFAST
                     </div>
                   </td>
                 </tr>
@@ -1838,7 +1838,7 @@ const sendJobNviteEmail = async ({
                 Direct Recruiter Invitation
               </div>
               <h1 style="font-size: 22px; font-weight: 800; color: #0f172a; margin: 0 0 10px 0; line-height: 1.35;">
-                Hello ${candidateName}, you've received a Job Nvite!
+                Hello ${candidateName}, you've received a Job Cfast!
               </h1>
               <p style="font-size: 14.5px; line-height: 1.6; color: #475569; margin: 0;">
                 <strong>${recruiterName}</strong> from <strong>${companyName}</strong> reviewed your CareerFast profile and found your background to be a strong match for an open role.
@@ -1912,7 +1912,7 @@ const sendJobNviteEmail = async ({
                   <tr>
                     <td width="24" valign="top" style="font-size: 16px;">⏳</td>
                     <td style="font-size: 13px; color: #92400e; line-height: 1.5; padding-left: 8px;">
-                      <strong>Invitation Validity:</strong> This Nvite is valid for <strong>${validityDays} days</strong>. Please accept or decline to notify the recruiter of your interest.
+                      <strong>Invitation Validity:</strong> This Cfast invite is valid for <strong>${validityDays} days</strong>. Please accept or decline to notify the recruiter of your interest.
                     </td>
                   </tr>
                 </table>
@@ -1923,7 +1923,7 @@ const sendJobNviteEmail = async ({
                   <tr>
                     <td align="center">
                       <a href="${invitesUrl}" target="_blank" style="display: inline-block; background: linear-gradient(135deg, #7c3aed 0%, #4f46e5 100%); color: #ffffff !important; text-decoration: none; font-size: 15.5px; font-weight: 700; padding: 15px 38px; border-radius: 12px; box-shadow: 0 6px 18px rgba(124, 58, 237, 0.35); letter-spacing: 0.3px;">
-                        ⚡ Review & Accept Nvite &rarr;
+                        ⚡ Review & Accept Cfast &rarr;
                       </a>
                     </td>
                   </tr>
@@ -1971,7 +1971,7 @@ const sendJobNviteEmail = async ({
                   <tr>
                     <td width="20" valign="top" style="font-size: 13px;">🛡️</td>
                     <td style="font-size: 12px; color: #64748b; line-height: 1.5; padding-left: 8px;">
-                      <strong style="color: #334155;">CareerFast Nvites Guarantee:</strong> This job invitation was generated directly through the verified CareerFast Recruiter Portal. No recruiter will ever ask for payment or sensitive banking credentials.
+                      <strong style="color: #334155;">CareerFast Cfast Guarantee:</strong> This job invitation was generated directly through the verified CareerFast Recruiter Portal. No recruiter will ever ask for payment or sensitive banking credentials.
                     </td>
                   </tr>
                 </table>
@@ -1982,7 +1982,7 @@ const sendJobNviteEmail = async ({
             <div style="background-color: #f8fafc; border-top: 1px solid #e2e8f0; padding: 22px 28px; text-align: center; font-size: 12px; color: #94a3b8; line-height: 1.6;">
               <p style="margin: 0 0 4px 0; font-weight: 600; color: #64748b;">CareerFast &bull; The Modern Recruitment Platform</p>
               <p style="margin: 0 0 6px 0; font-size: 11.5px; color: #94a3b8;">
-                This Nvite was delivered to ${candidateEmail}. To manage your job invitation preferences, visit your CareerFast Candidate Dashboard.
+                This Cfast invite was delivered to ${candidateEmail}. To manage your job invitation preferences, visit your CareerFast Candidate Dashboard.
               </p>
               <p style="margin: 0; font-size: 11px; color: #94a3b8;">
                 &copy; ${currentYear} CareerFast Inc. All rights reserved. &bull;
@@ -2000,7 +2000,7 @@ const sendJobNviteEmail = async ({
     `;
 
     const mailOptions = {
-      from: `"${companyName || recruiterName || "CareerFast"} (via CareerFast Nvites)" <${process.env.SMTP_FROM || process.env.SMTP_USER || "careerfastcontact@gmail.com"}>`,
+      from: `"${companyName || recruiterName || "CareerFast"} (via CareerFast Cfast)" <${process.env.SMTP_FROM || process.env.SMTP_USER || "careerfastcontact@gmail.com"}>`,
       replyTo: recruiterEmail || undefined,
       to: candidateEmail,
       subject: emailSubject,

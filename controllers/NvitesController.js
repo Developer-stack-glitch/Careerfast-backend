@@ -19,7 +19,7 @@ const NvitesController = {
         if (perms.can_contact_candidates === false) {
           return res.status(403).json({
             success: false,
-            message: "Permission Denied: Your sub-recruiter account does not have permission to send Nvites.",
+            message: "Permission Denied: Your sub-recruiter account does not have permission to send Cfast invites.",
           });
         }
       }
@@ -35,7 +35,7 @@ const NvitesController = {
       } = req.body;
 
       if (!jobId) {
-        return res.status(400).json({ success: false, message: "Please select an active job for the Nvite." });
+        return res.status(400).json({ success: false, message: "Please select an active job for the Cfast invite." });
       }
 
       if (!Array.isArray(candidateIds) || candidateIds.length === 0) {
@@ -58,7 +58,7 @@ const NvitesController = {
       console.error("NvitesController.sendNvites error:", error);
       return res.status(500).json({
         success: false,
-        message: error.message || "Failed to send Nvites",
+        message: error.message || "Failed to send Cfast invites",
       });
     }
   },
@@ -79,7 +79,7 @@ const NvitesController = {
       console.error("NvitesController.getRecruiterNvites error:", error);
       return res.status(500).json({
         success: false,
-        message: error.message || "Failed to fetch sent Nvites",
+        message: error.message || "Failed to fetch sent Cfast invites",
       });
     }
   },
@@ -122,7 +122,7 @@ const NvitesController = {
       console.error("NvitesController.markNviteViewed error:", error);
       return res.status(500).json({
         success: false,
-        message: error.message || "Failed to mark Nvite as viewed",
+        message: error.message || "Failed to mark Cfast invite as viewed",
       });
     }
   },
@@ -189,7 +189,7 @@ const NvitesController = {
       console.error("NvitesController.resendNvite error:", error);
       return res.status(500).json({
         success: false,
-        message: error.message || "Failed to resend Nvite",
+        message: error.message || "Failed to resend Cfast invite",
       });
     }
   },

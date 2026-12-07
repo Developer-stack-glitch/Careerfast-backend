@@ -114,7 +114,7 @@ const NvitesModel = {
             .replace(/{candidate_name}/gi, candidateName)
             .replace(/{job_title}/gi, job.job_title || "")
             .replace(/{company_name}/gi, companyName)
-        : `⚡ Job Nvite: ${job.job_title} at ${companyName}`;
+        : `⚡ Job Cfast: ${job.job_title} at ${companyName}`;
 
       if (candidate.email) {
         // Non-blocking email send
@@ -150,7 +150,7 @@ const NvitesModel = {
         try {
           admin.messaging().send({
             notification: {
-              title: `⚡ Job Nvite from ${companyName}`,
+              title: `⚡ Job Cfast from ${companyName}`,
               body: `${recruiterName} invited you to apply for ${job.job_title}!`,
             },
             webpush: {
@@ -176,7 +176,7 @@ const NvitesModel = {
 
     return {
       success: true,
-      message: `Successfully sent Nvite to ${results.length} candidate(s)!`,
+      message: `Successfully sent Cfast invite to ${results.length} candidate(s)!`,
       sentCount: results.length,
       recipients: results,
     };
@@ -523,8 +523,8 @@ const NvitesModel = {
       try {
         admin.messaging().send({
           notification: {
-            title: "⚡ Nvite Accepted! 🎉",
-            body: `${candidateName} accepted your Nvite for ${nvite.job_title} and applied!`,
+            title: "⚡ Cfast Accepted! 🎉",
+            body: `${candidateName} accepted your Cfast invite for ${nvite.job_title} and applied!`,
           },
           webpush: {
             notification: { icon: "/favicon.png", requireInteraction: true },
@@ -596,7 +596,7 @@ const NvitesModel = {
     );
 
     if (rows.length === 0) {
-      throw new Error("Nvite not found or unauthorized");
+      throw new Error("Cfast invite not found or unauthorized");
     }
 
     const nvite = rows[0];
@@ -641,7 +641,7 @@ const NvitesModel = {
 
     return {
       success: true,
-      message: "Nvite resent successfully!",
+      message: "Cfast resent successfully!",
     };
   },
 };
