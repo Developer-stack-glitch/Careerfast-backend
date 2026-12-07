@@ -130,7 +130,7 @@ const getCourses = async (req, res) => {
         const hasPagination = req.query.page !== undefined;
         if (hasPagination) {
             const page = parseInt(req.query.page, 10) || 1;
-            const limit = parseInt(req.query.limit, 10) || 10;
+            const limit = parseInt(req.query.limit, 10) || 9;
             const category = req.query.category || "";
             const search = req.query.q || req.query.search || "";
 

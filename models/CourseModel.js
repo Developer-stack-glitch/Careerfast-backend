@@ -77,10 +77,10 @@ const CourseModel = {
         }
     },
 
-    getPaginated: async ({ page = 1, limit = 10, category = "", search = "" } = {}) => {
+    getPaginated: async ({ page = 1, limit = 9, category = "", search = "" } = {}) => {
         try {
             const safePage = Math.max(1, parseInt(page, 10) || 1);
-            const safeLimit = Math.min(50, Math.max(1, parseInt(limit, 10) || 10));
+            const safeLimit = Math.min(50, Math.max(1, parseInt(limit, 10) || 9));
             const offset = (safePage - 1) * safeLimit;
             const cleanCategory = String(category || "").trim();
             const cleanSearch = String(search || "").trim();
