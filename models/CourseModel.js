@@ -77,6 +77,106 @@ const CourseModel = {
         }
     },
 
+    getPaginated: async ({ page = 1, limit = 10, category = "", search = "" } = {}) => {
+        try {
+            const safePage = Math.max(1, parseInt(page, 10) || 1);
+            const safeLimit = Math.min(50, Math.max(1, parseInt(limit, 10) || 10));
+            const offset = (safePage - 1) * safeLimit;
+            const cleanCategory = String(category || "").trim();
+            const cleanSearch = String(search || "").trim();
+
+            const cacheKey = `paginated_${safePage}_${safeLimit}_${cleanCategory.toLowerCase()}_${cleanSearch.toLowerCase()}`;
+            const cached = coursesCache.get(cacheKey);
+            const now = Date.now();
+            if (cached && (now - cached.time < COURSES_CACHE_TTL)) {
+                return { success: true, ...cached.payload };
+            }
+
+            const conditions = [];
+            const filterParams = [];
+
+            if (cleanCategory && cleanCategory.toLowerCase() !== "all courses") {
+                conditions.push("LOWER(TRIM(category)) = LOWER(?)");
+                filterParams.push(cleanCategory);
+            }
+
+            if (cleanSearch) {
+                const terms = cleanSearch
+                    .split(",")
+                    .map((t) => t.trim())
+                    .filter(Boolean);
+                if (terms.length > 0) {
+                    const termClauses = terms.map(() =>
+                        "(LOWER(COALESCE(title, '')) LIKE LOWER(?) OR LOWER(COALESCE(category, '')) LIKE LOWER(?) OR LOWER(COALESCE(description, '')) LIKE LOWER(?) OR LOWER(COALESCE(slug, '')) LIKE LOWER(?))"
+                    );
+                    conditions.push(`(${termClauses.join(" OR ")})`);
+                    terms.forEach((term) => {
+                        const pattern = `%${term}%`;
+                        filterParams.push(pattern, pattern, pattern, pattern);
+                    });
+                }
+            }
+
+            const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+            const dataSql = `SELECT id, title,
+                COALESCE(
+                    NULLIF(TRIM(description), ''),
+                    CASE
+                        WHEN JSON_VALID(content) THEN NULLIF(NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(content, '$.aboutCourse.description'))), ''), 'null')
+                        ELSE NULL
+                    END,
+                    ''
+                ) AS description,
+                link, image, slug, category, created_at
+                FROM courses
+                ${whereSql}
+                ORDER BY id DESC
+                LIMIT ? OFFSET ?`;
+
+            const countSql = `SELECT COUNT(*) AS total FROM courses ${whereSql}`;
+            const categoriesSql = `SELECT DISTINCT TRIM(category) AS category FROM courses WHERE category IS NOT NULL AND TRIM(category) != '' ORDER BY TRIM(category) ASC`;
+
+            const [[rows], [countRows], [catRows]] = await Promise.all([
+                db.query(dataSql, [...filterParams, safeLimit, offset]),
+                db.query(countSql, filterParams),
+                db.query(categoriesSql),
+            ]);
+
+            const total = Number(countRows?.[0]?.total || 0);
+            const totalPages = Math.max(1, Math.ceil(total / safeLimit));
+            const seenCats = new Set();
+            const categories = [];
+            (catRows || []).forEach((r) => {
+                const name = String(r.category || "").trim();
+                if (!name) return;
+                const key = name.toLowerCase();
+                if (!seenCats.has(key)) {
+                    seenCats.add(key);
+                    categories.push(name);
+                }
+            });
+
+            const payload = {
+                data: rows,
+                meta: {
+                    page: safePage,
+                    limit: safeLimit,
+                    total,
+                    totalPages,
+                    hasMore: offset + rows.length < total,
+                    categories,
+                },
+            };
+
+            coursesCache.set(cacheKey, { payload, time: now });
+            return { success: true, ...payload };
+        } catch (error) {
+            console.error("CourseModel.getPaginated DB Error:", error);
+            return { success: false, message: "Failed to fetch paginated courses", error: error.message };
+        }
+    },
+
     getBySlug: async (slug) => {
         try {
             const [rows] = await db.execute("SELECT * FROM courses WHERE slug = ?", [slug || null]);

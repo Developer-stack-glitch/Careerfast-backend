@@ -108,27 +108,51 @@ const addCourse = async (req, res) => {
     }
 };
 
+const formatCourseListRows = (rows = []) =>
+    rows.map((course) => {
+        let parsedContent = null;
+        if (course.content) {
+            try {
+                parsedContent = typeof course.content === 'string' ? JSON.parse(course.content) : course.content;
+            } catch (e) {
+                console.error("JSON Parse Error for course ID", course.id, e);
+            }
+        }
+        return {
+            ...course,
+            description: cleanDescriptionText(course.description, 300),
+            content: parsedContent,
+        };
+    });
+
 const getCourses = async (req, res) => {
     try {
+        const hasPagination = req.query.page !== undefined;
+        if (hasPagination) {
+            const page = parseInt(req.query.page, 10) || 1;
+            const limit = parseInt(req.query.limit, 10) || 10;
+            const category = req.query.category || "";
+            const search = req.query.q || req.query.search || "";
+
+            const result = await CourseModel.getPaginated({ page, limit, category, search });
+            if (result.success) {
+                return res.status(200).json({
+                    success: true,
+                    data: formatCourseListRows(result.data),
+                    meta: result.meta,
+                });
+            }
+            return res.status(500).json({
+                success: false,
+                error: result.message || "Failed to fetch courses",
+                message: result.message || "Failed to fetch courses",
+            });
+        }
+
         const limit = parseInt(req.query.limit, 10);
         const result = await CourseModel.getAll(!isNaN(limit) && limit > 0 ? limit : null);
         if (result.success) {
-            let courses = result.data.map(course => {
-                let parsedContent = null;
-                if (course.content) {
-                    try {
-                        parsedContent = typeof course.content === 'string' ? JSON.parse(course.content) : course.content;
-                    } catch (e) {
-                        console.error("JSON Parse Error for course ID", course.id, e);
-                    }
-                }
-                return {
-                    ...course,
-                    description: cleanDescriptionText(course.description, 300),
-                    content: parsedContent
-                };
-            });
-
+            const courses = formatCourseListRows(result.data);
             res.status(200).json(courses);
         } else {
             res.status(500).json({ 
