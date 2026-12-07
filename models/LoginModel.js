@@ -55,6 +55,8 @@ const LoginModel = {
          u.additional_info,
          u.profile_completion,
          u.is_active, 
+         COALESCE(u.is_profile_active, 1) AS is_profile_active,
+         u.profile_deactivated_at,
          u.role_id, 
          r.name AS role_name, 
          COALESCE(h.profile_image, u.profile_image) AS profile_image, 

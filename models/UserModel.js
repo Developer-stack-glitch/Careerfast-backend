@@ -27,17 +27,21 @@ const UserModel = {
     }
   },
 
-  getUsers: async (page = null, limit = null, search = "", status = "", role = null, startDate = null, endDate = null, timeFilter = null, sortBy = null, sortOrder = null) => {
+  getUsers: async (page = null, limit = null, search = "", status = "", role = null, startDate = null, endDate = null, timeFilter = null, sortBy = null, sortOrder = null, excludeDeactivated = false) => {
     try {
       let baseWhere = " WHERE 1=1";
       let baseParams = [];
-      
+
       if (role) {
         const rolesArray = String(role).split(',').map(r => r.trim());
         baseWhere += ` AND u.role_id IN (?)`;
         baseParams.push(rolesArray);
       }
-      
+
+      if (excludeDeactivated) {
+        baseWhere += ` AND (u.is_profile_active = 1 OR u.is_profile_active IS NULL)`;
+      }
+
       if (search && String(search).trim()) {
         const trimmed = String(search).trim();
         const searchPattern = `%${trimmed}%`;
@@ -345,7 +349,7 @@ const UserModel = {
         END AS profile_image,
         u.about, u.skills, u.organization, u.user_type,
         u.class, u.course, u.start_year, u.end_year, u.experince_type, u.total_years, u.total_months,
-        u.location, u.organization_type_id, u.is_active, u.created_date, u.updated_date,
+        u.location, u.organization_type_id, u.is_active, COALESCE(u.is_profile_active, 1) AS is_profile_active, u.profile_deactivated_at, u.created_date, u.updated_date,
         u.last_active, u.languages, u.visa_status, u.preferred_job_type, u.dob,
         u.company_headcount, u.visibility_mode, u.hidden_companies, u.allow_contact, u.show_in_search,
         u.certifications, u.accomplishments, u.additional_info, u.marital_status, u.notice_period,
@@ -596,9 +600,9 @@ const UserModel = {
         [email]
       );
       if (isEmailExists.length > 0) throw new Error("Email already exists!");
-      
+
       const hashedPassword = await hashPassword(password);
-      
+
       // Recruiter and candidate organization data
       const userOrg = organization || null;
       const userOrgType = organization_type_id || null;
@@ -617,7 +621,7 @@ const UserModel = {
         role_id,
         isVerified,
       ]);
-      
+
       let result;
       if (user.affectedRows > 0) {
         const userId = user.insertId;
@@ -980,20 +984,25 @@ const UserModel = {
       await safeDelete(`DELETE FROM job_alerts WHERE user_id = ?`, [id]);
       await safeDelete(`DELETE FROM user_daily_usage WHERE user_id = ?`, [id]);
 
-      // 5. Delete recruiter / folder associations
+      // 5. Delete recruiter / folder / nvite associations
       await safeDelete(`DELETE FROM candidate_folder_items WHERE candidate_id = ?`, [id]);
       await safeDelete(`DELETE FROM hr_saved_candidates WHERE candidate_id = ?`, [id]);
       await safeDelete(`DELETE FROM recruiter_resume_access WHERE candidate_id = ?`, [id]);
+      await safeDelete(`DELETE FROM job_nvites WHERE candidate_id = ?`, [id]);
 
       // 6. Delete event & workshop registrations
       await safeDelete(`DELETE FROM event_registrations WHERE userId = ?`, [id]);
       await safeDelete(`DELETE FROM workshop_registrations WHERE userId = ?`, [id]);
 
-      // 7. Delete admin permissions if any
+      // 7. Delete admin permissions or HR profiles if any
       await safeDelete(`DELETE FROM admin_permissions WHERE user_id = ?`, [id]);
+      await safeDelete(`DELETE FROM hr_profiles WHERE user_id = ?`, [id]);
 
       // 8. Finally delete the user account and login credentials
       const [user] = await connection.query(`DELETE FROM users WHERE id = ?`, [id]);
+      if (!user || user.affectedRows === 0) {
+        throw new Error("User account not found");
+      }
 
       await connection.commit();
       return user.affectedRows;
@@ -1634,6 +1643,10 @@ const UserModel = {
                         u.hidden_companies,
                         u.allow_contact,
                         u.show_in_search,
+                        CAST(u.is_active AS UNSIGNED) AS is_active,
+                        COALESCE(u.is_profile_active, 1) AS is_profile_active,
+                        u.profile_deactivated_at,
+                        u.profile_deactivation_reason,
                         u.career_level,
                         u.headline,
                         u.created_date,
@@ -1795,6 +1808,10 @@ const UserModel = {
           hidden_companies: Array.isArray(hiddenCompanies) ? hiddenCompanies : [],
           allow_contact: row.allow_contact === null || row.allow_contact === undefined ? true : Boolean(row.allow_contact),
           show_in_search: row.show_in_search === null || row.show_in_search === undefined ? true : Boolean(row.show_in_search),
+          is_active: row.is_active === null || row.is_active === undefined ? true : Boolean(Number(row.is_active)),
+          is_profile_active: row.is_profile_active === null || row.is_profile_active === undefined ? true : Boolean(Number(row.is_profile_active)),
+          profile_deactivated_at: row.profile_deactivated_at || null,
+          profile_deactivation_reason: row.profile_deactivation_reason || null,
         };
       });
 
@@ -2407,6 +2424,39 @@ const UserModel = {
         [is_active, user_id]
       );
       return result.affectedRows;
+    } catch (error) {
+      throw new Error(error.message);
+    }
+  },
+
+  updateCandidateProfileStatus: async (user_id, { is_profile_active, reason = null }) => {
+    if (!user_id) throw new Error("User ID is required");
+    const activeFlag = is_profile_active ? 1 : 0;
+    const cleanReason = !activeFlag && reason ? String(reason).trim().slice(0, 500) : null;
+    try {
+      const [result] = await pool.query(
+        `UPDATE users
+         SET is_profile_active = ?,
+             profile_deactivated_at = CASE WHEN ? = 1 THEN NULL ELSE NOW() END,
+             profile_deactivation_reason = CASE WHEN ? = 1 THEN NULL ELSE ? END,
+             updated_date = NOW()
+         WHERE id = ?`,
+        [activeFlag, activeFlag, activeFlag, cleanReason, user_id]
+      );
+      if (result.affectedRows === 0) {
+        throw new Error("Candidate account not found");
+      }
+      const [rows] = await pool.query(
+        `SELECT COALESCE(is_profile_active, 1) AS is_profile_active, profile_deactivated_at, profile_deactivation_reason
+         FROM users WHERE id = ? LIMIT 1`,
+        [user_id]
+      );
+      const row = rows[0] || {};
+      return {
+        is_profile_active: Boolean(Number(row.is_profile_active ?? activeFlag)),
+        profile_deactivated_at: row.profile_deactivated_at || null,
+        profile_deactivation_reason: row.profile_deactivation_reason || null,
+      };
     } catch (error) {
       throw new Error(error.message);
     }

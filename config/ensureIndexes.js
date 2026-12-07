@@ -85,6 +85,9 @@ async function ensureDatabaseIndexes() {
     await ensureColumn("users", "auto_approve", "TINYINT(1) DEFAULT 0");
     await ensureColumn("users", "last_login", "DATETIME NULL DEFAULT NULL");
     await ensureColumn("users", "last_active", "DATETIME NULL DEFAULT NULL");
+    await ensureColumn("users", "is_profile_active", "TINYINT(1) NOT NULL DEFAULT 1");
+    await ensureColumn("users", "profile_deactivated_at", "DATETIME NULL DEFAULT NULL");
+    await ensureColumn("users", "profile_deactivation_reason", "VARCHAR(500) NULL DEFAULT NULL");
 
     // Replace slow GENERATED LOB-backed columns with regular summary columns + triggers so MariaDB never loads 16MB BLOBs during search
     try {

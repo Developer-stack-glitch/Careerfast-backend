@@ -17,6 +17,8 @@ const SEARCH_CACHE_MAX = 80;
 
 const invalidateSearchCache = () => {
   searchResultCache.clear();
+  cachedCounts = null;
+  countsExpiry = 0;
 };
 
 // Cached check for generated summary columns (profile_image_src, resume_src) on users
@@ -100,16 +102,17 @@ const CandidateSearchModel = {
       // Candidate status filter
       const normalizedStatus = (status || '').toLowerCase().trim();
       if (normalizedStatus === 'active' || normalizedStatus === 'active only') {
-        whereClauses.push("u.is_active = 1");
+        whereClauses.push("u.is_active = 1 AND (u.is_profile_active = 1 OR u.is_profile_active IS NULL)");
       } else if (normalizedStatus === 'inactive' || normalizedStatus === 'inactive only') {
-        whereClauses.push("(u.is_active = 0 OR u.is_active IS NULL)");
+        whereClauses.push("(u.is_active = 0 OR u.is_active IS NULL OR u.is_profile_active = 0)");
       } else if (normalizedStatus === 'recently updated') {
-        whereClauses.push("(u.updated_date IS NOT NULL OR u.last_active IS NOT NULL)");
+        whereClauses.push("(u.updated_date IS NOT NULL OR u.last_active IS NOT NULL) AND (u.is_profile_active = 1 OR u.is_profile_active IS NULL)");
       } else if (normalizedStatus === 'all candidates' || normalizedStatus === 'all') {
-        // Show all candidates, no is_active restriction
+        // Still hide candidates who temporarily deactivated their profile
+        whereClauses.push("(u.is_profile_active = 1 OR u.is_profile_active IS NULL)");
       } else {
         // Default (Active / Updated)
-        whereClauses.push("(u.is_active = 1 OR u.is_active IS NULL)");
+        whereClauses.push("(u.is_active = 1 OR u.is_active IS NULL) AND (u.is_profile_active = 1 OR u.is_profile_active IS NULL)");
       }
 
       // Global Keyword Search (matches ANY or ALL words across profile, experience & education)
@@ -465,7 +468,7 @@ const CandidateSearchModel = {
         ? pool.query(`
             SELECT 
               COUNT(*) as totalEmployees,
-              SUM(CASE WHEN is_active = 1 OR is_active IS NULL THEN 1 ELSE 0 END) as activeEmployees
+              SUM(CASE WHEN (is_active = 1 OR is_active IS NULL) AND (is_profile_active = 1 OR is_profile_active IS NULL) THEN 1 ELSE 0 END) as activeEmployees
             FROM users 
             WHERE role_id = 2
           `).catch(() => [null])
@@ -1698,7 +1701,7 @@ const CandidateSearchModel = {
         pool.query(`
           SELECT 
             COUNT(*) as totalEmployees,
-            SUM(CASE WHEN is_active = 1 OR is_active IS NULL THEN 1 ELSE 0 END) as activeEmployees
+            SUM(CASE WHEN (is_active = 1 OR is_active IS NULL) AND (is_profile_active = 1 OR is_profile_active IS NULL) THEN 1 ELSE 0 END) as activeEmployees
           FROM users 
           WHERE role_id = 2
         `).then(([rows]) => {

@@ -170,6 +170,9 @@ router.get("/getUsers", verifyToken, verifyRecruiterOrAdmin, userController.getU
 router.post("/createUser", userController.createUser);
 router.put("/updateUser/:id", verifyToken, userController.updateUser);
 router.put("/user/status/:id", verifyToken, verifySuperAdmin, userController.updateUserStatus);
+router.put("/candidate/profile-status", verifyToken, userController.updateCandidateProfileStatus);
+router.delete("/candidate/profile", verifyToken, userController.deleteCandidateProfile);
+router.post("/candidate/delete-profile", verifyToken, userController.deleteCandidateProfile);
 router.delete("/deleteUser/:id", verifyToken, verifySuperAdmin, userController.deleteUser);
 router.post("/deleteUser/:id", verifyToken, verifySuperAdmin, userController.deleteUser);
 

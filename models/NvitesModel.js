@@ -59,13 +59,14 @@ const NvitesModel = {
     const alreadyInvited = [];
 
     for (const candId of candidateIds) {
-      // Check if candidate exists
+      // Check if candidate exists and profile is active
       const [candRows] = await pool.query(
-        `SELECT id, first_name, last_name, email, phone, fcm_token, skills FROM users WHERE id = ?`,
+        `SELECT id, first_name, last_name, email, phone, fcm_token, skills, COALESCE(is_profile_active, 1) AS is_profile_active FROM users WHERE id = ?`,
         [candId]
       );
       if (candRows.length === 0) continue;
       const candidate = candRows[0];
+      if (Number(candidate.is_profile_active) === 0) continue;
       const candidateName = `${candidate.first_name || ""} ${candidate.last_name || ""}`.trim() || "Candidate";
 
       // Check if candidate has an active invite for this job

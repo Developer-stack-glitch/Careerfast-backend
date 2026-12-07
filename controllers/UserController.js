@@ -10,7 +10,8 @@ const getUsers = async (request, response) => {
     const finalEndDate = end_date || endDate || null;
     const finalSortBy = sortBy || sort_by || null;
     const finalSortOrder = sortOrder || sort_order || null;
-    const usersData = await userModel.getUsers(page, limit, search, status, role, finalStartDate, finalEndDate, timeFilter, finalSortBy, finalSortOrder);
+    const excludeDeactivated = Number(request.user?.role_id) === 3;
+    const usersData = await userModel.getUsers(page, limit, search, status, role, finalStartDate, finalEndDate, timeFilter, finalSortBy, finalSortOrder, excludeDeactivated);
     
     response.status(200).json({
       message: "Users data fetched successfully",
@@ -870,6 +871,91 @@ const updateUserStatus = async (request, response) => {
   }
 };
 
+const updateCandidateProfileStatus = async (request, response) => {
+  const userId = request.user?.id;
+  if (!userId) {
+    return response.status(401).json({ success: false, message: "Authentication required" });
+  }
+  if (Number(request.user?.role_id) === 1) {
+    return response.status(403).json({ success: false, message: "Admins cannot modify candidate profile status via this endpoint." });
+  }
+
+  const { is_profile_active, reason } = request.body || {};
+  if (is_profile_active === undefined || is_profile_active === null) {
+    return response.status(400).json({ success: false, message: "is_profile_active is required" });
+  }
+
+  const normalizedActive =
+    is_profile_active === true ||
+    is_profile_active === 1 ||
+    is_profile_active === "1" ||
+    String(is_profile_active).toLowerCase() === "true";
+
+  try {
+    const updated = await userModel.updateCandidateProfileStatus(userId, {
+      is_profile_active: normalizedActive,
+      reason: reason || null,
+    });
+
+    try {
+      const CandidateSearchModel = require("../models/CandidateSearchModel");
+      if (CandidateSearchModel?.invalidateSearchCache) {
+        CandidateSearchModel.invalidateSearchCache();
+      }
+    } catch (_) {}
+
+    return response.status(200).json({
+      success: true,
+      message: normalizedActive
+        ? "Profile activated successfully. Recruiters can now discover your profile."
+        : "Profile temporarily deactivated. Your profile is now hidden from recruiters.",
+      data: updated,
+    });
+  } catch (error) {
+    return response.status(500).json({
+      success: false,
+      message: "Error while updating profile status",
+      details: error.message,
+    });
+  }
+};
+
+const deleteCandidateProfile = async (request, response) => {
+  const userId = request.user?.id;
+  if (!userId) {
+    return response.status(401).json({ success: false, message: "Authentication required" });
+  }
+  if (Number(request.user?.role_id) === 1) {
+    return response.status(403).json({
+      success: false,
+      message: "Superadmin accounts cannot be deleted via candidate self-service.",
+    });
+  }
+
+  try {
+    const affected = await userModel.deleteUser(userId);
+
+    try {
+      const CandidateSearchModel = require("../models/CandidateSearchModel");
+      if (CandidateSearchModel?.invalidateSearchCache) {
+        CandidateSearchModel.invalidateSearchCache();
+      }
+    } catch (_) {}
+
+    return response.status(200).json({
+      success: true,
+      message: "Your profile and account have been permanently deleted.",
+      data: { deleted: affected },
+    });
+  } catch (error) {
+    return response.status(500).json({
+      success: false,
+      message: "Error deleting candidate profile",
+      details: error.message,
+    });
+  }
+};
+
 const getProfileImage = async (request, response) => {
   try {
     const userId = request.params.id;
@@ -1005,6 +1091,8 @@ module.exports = {
   updateProfileImage,
   updateBanner,
   updateUserStatus,
+  updateCandidateProfileStatus,
+  deleteCandidateProfile,
   getProfileImage,
   getResume,
 };
