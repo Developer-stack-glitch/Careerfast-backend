@@ -1,6 +1,7 @@
 const { OAuth2Client } = require("google-auth-library");
 const jwt = require("jsonwebtoken");
 const pool = require("../config/dbConfig");
+const UserModel = require("../models/UserModel");
 
 exports.googleLogin = async (req, res) => {
   try {
@@ -118,12 +119,13 @@ exports.googleLogin = async (req, res) => {
           password,
           profile_image,
           is_email_verified,
+          is_profile_completed,
           is_active,
           allocated_seats,
           created_date,
           last_login,
           last_active
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1, 0, NOW(), NOW(), NOW())
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 1, 0, NOW(), NOW(), NOW())
       `;
 
       const [insertResult] = await pool.query(insertQuery, [
@@ -210,6 +212,9 @@ exports.googleLogin = async (req, res) => {
     // Sanitize user object to never leak password hash
     if (user && user.password) {
       delete user.password;
+    }
+    if (user) {
+      user.is_profile_completed = UserModel.computeIsProfileCompleted(user) ? 1 : 0;
     }
 
     return res.status(200).json({

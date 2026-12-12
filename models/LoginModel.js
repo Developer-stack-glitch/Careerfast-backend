@@ -1,6 +1,7 @@
 const pool = require("../config/dbConfig");
 const bcrypt = require("bcrypt");
 const moment = require("moment-timezone");
+const UserModel = require("./UserModel");
 
 const LoginModel = {
   login: async (email, password, role_id) => {
@@ -54,6 +55,8 @@ const LoginModel = {
          u.career_level,
          u.additional_info,
          u.profile_completion,
+         u.user_type,
+         u.is_profile_completed,
          u.is_active, 
          COALESCE(u.is_profile_active, 1) AS is_profile_active,
          u.profile_deactivated_at,
@@ -73,6 +76,10 @@ const LoginModel = {
          WHERE u.id = ?`,
         isExists[0].id
       );
+
+      if (result && result.length > 0) {
+        result[0].is_profile_completed = UserModel.computeIsProfileCompleted(result[0]) ? 1 : 0;
+      }
 
       return result;
     } catch (error) {

@@ -43,6 +43,8 @@ router.use("/events", eventRoutes);
 router.post("/login", LoginController.login);
 router.post("/sendLoginOTP", LoginController.sendLoginOTP);
 router.post("/verifyLoginOTP", LoginController.verifyLoginOTP);
+router.post("/sendApplyEmailOTP", LoginController.sendApplyEmailOTP);
+router.post("/verifyApplyEmailOTP", LoginController.verifyApplyEmailOTP);
 router.get("/auth/verify-session", verifyToken, (req, res) => {
   res.status(200).json({ success: true, user: req.user });
 });

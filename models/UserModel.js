@@ -1,7 +1,23 @@
 const pool = require("../config/dbConfig");
 const bcrypt = require("bcrypt");
 
+const computeIsProfileCompleted = (user) => {
+  if (!user) return false;
+  if (user.is_profile_completed !== null && user.is_profile_completed !== undefined) {
+    return Number(user.is_profile_completed) === 1;
+  }
+  const hasName = Boolean(user.first_name && String(user.first_name).trim());
+  const hasLoc = Boolean(user.location && String(user.location).trim());
+  const hasProf = Boolean(
+    (user.user_type && String(user.user_type).trim()) ||
+    (user.headline && String(user.headline).trim()) ||
+    Number(user.profile_completion || 0) >= 50
+  );
+  return hasName && hasLoc && hasProf;
+};
+
 const UserModel = {
+  computeIsProfileCompleted,
   recalculateProfileCompletion: async (userId) => {
     try {
       if (!userId) return;
@@ -607,8 +623,9 @@ const UserModel = {
       const userOrg = organization || null;
       const userOrgType = organization_type_id || null;
       const isVerified = (extraData?.is_email_verified === 1 || extraData?.is_email_verified === true || role_id == 3) ? 1 : 0;
+      const isProfileCompleted = role_id == 3 ? 1 : 0;
 
-      const query = `INSERT INTO users (first_name, last_name, phone_code, phone, email, password, organization, organization_type_id, role_id, is_email_verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+      const query = `INSERT INTO users (first_name, last_name, phone_code, phone, email, password, organization, organization_type_id, role_id, is_email_verified, is_profile_completed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
       const [user] = await pool.query(query, [
         first_name,
         last_name,
@@ -620,6 +637,7 @@ const UserModel = {
         userOrgType,
         role_id,
         isVerified,
+        isProfileCompleted,
       ]);
 
       let result;
@@ -1450,6 +1468,12 @@ const UserModel = {
           col: "preferred_locations",
         },
         { key: data.willing_to_relocate, col: "willing_to_relocate" },
+        {
+          key: data.is_profile_completed !== undefined && data.is_profile_completed !== null
+            ? (Number(data.is_profile_completed) === 1 || data.is_profile_completed === true ? 1 : 0)
+            : undefined,
+          col: "is_profile_completed",
+        },
       ];
 
       for (const item of fieldMappings) {
@@ -1649,6 +1673,8 @@ const UserModel = {
                         u.profile_deactivation_reason,
                         u.career_level,
                         u.headline,
+                        u.profile_completion,
+                        u.is_profile_completed,
                         u.created_date,
                         COALESCE(u.updated_date, u.last_active, u.created_date) AS updated_date,
                         COALESCE(u.last_active, (SELECT MAX(created_at) FROM user_daily_usage WHERE user_id = u.id), u.updated_date, u.created_date) AS last_active,
@@ -1810,6 +1836,7 @@ const UserModel = {
           show_in_search: row.show_in_search === null || row.show_in_search === undefined ? true : Boolean(row.show_in_search),
           is_active: row.is_active === null || row.is_active === undefined ? true : Boolean(Number(row.is_active)),
           is_profile_active: row.is_profile_active === null || row.is_profile_active === undefined ? true : Boolean(Number(row.is_profile_active)),
+          is_profile_completed: computeIsProfileCompleted(row) ? 1 : 0,
           profile_deactivated_at: row.profile_deactivated_at || null,
           profile_deactivation_reason: row.profile_deactivation_reason || null,
         };
@@ -2315,20 +2342,26 @@ const UserModel = {
     }
   },
 
-  isProfileUpdated: async (email) => {
+  isProfileUpdated: async (email, user_id = null) => {
     try {
-      const [isEmailExists] = await pool.query(
-        `SELECT id FROM users WHERE email = ?`,
-        [email]
-      );
-      if (isEmailExists.length === 0) {
+      let rows = [];
+      if (user_id) {
+        const [byId] = await pool.query(
+          `SELECT id, first_name, location, user_type, headline, profile_completion, is_profile_completed, is_email_verified FROM users WHERE id = ? LIMIT 1`,
+          [user_id]
+        );
+        rows = byId;
+      } else if (email) {
+        const [byEmail] = await pool.query(
+          `SELECT id, first_name, location, user_type, headline, profile_completion, is_profile_completed, is_email_verified FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1`,
+          [email.trim()]
+        );
+        rows = byEmail;
+      }
+      if (!rows || rows.length === 0) {
         throw new Error("Invalid email");
       }
-      const [isUpdated] = await pool.query(
-        `SELECT CASE WHEN is_email_verified = 1 THEN 1 ELSE 0 END AS is_email_verified FROM users WHERE email = ?`,
-        [email]
-      );
-      return isUpdated[0].is_email_verified ? true : false;
+      return computeIsProfileCompleted(rows[0]);
     } catch (error) {
       throw new Error(error.message);
     }

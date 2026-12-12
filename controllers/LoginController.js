@@ -1,4 +1,6 @@
 const LoginModel = require("../models/LoginModel");
+const UserModel = require("../models/UserModel");
+const { sendApplyOtpEmail, sendLoginOtpEmail } = require("../models/EmailModel");
 const { response, request } = require("express");
 const jwt = require("jsonwebtoken");
 const moment = require("moment-timezone");
@@ -158,18 +160,9 @@ const generateToken = (user) => {
 };
 
 const crypto = require("crypto");
-const nodemailer = require("nodemailer");
 
 // In-memory OTP storage for login (keyed by type:identifier)
 const loginOtpStorage = new Map();
-
-const transporter = nodemailer.createTransport({
-  service: process.env.SMTP_HOST || "gmail",
-  auth: {
-    user: process.env.SMTP_USER || process.env.SMTP_FROM || "careerfastcontact@gmail.com",
-    pass: process.env.SMTP_PASS || "mjzp tqcj gxld yqme",
-  },
-});
 
 const sendLoginOTP = async (req, res) => {
   try {
@@ -239,25 +232,11 @@ const sendLoginOTP = async (req, res) => {
     // Always attempt email notification if user has email
     if (user.email) {
       try {
-        const mailOptions = {
-          from: `"CareerFast Security" <${process.env.SMTP_FROM || process.env.SMTP_USER || 'careerfastcontact@gmail.com'}>`,
-          to: user.email,
-          subject: "Your CareerFast Login OTP",
-          html: `
-            <div style="font-family: Arial, sans-serif; max-width: 500px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
-              <h2 style="color: #4f46e5; margin-top: 0;">CareerFast Login Verification</h2>
-              <p style="font-size: 15px; color: #334155;">Hello <strong>${user.first_name || 'Candidate'}</strong>,</p>
-              <p style="font-size: 14px; color: #475569;">Use the following 6-digit One-Time Password (OTP) to securely sign in to your CareerFast account:</p>
-              <div style="margin: 24px 0; text-align: center;">
-                <span style="display: inline-block; font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #4f46e5; background: #f5f3ff; border: 1px solid #c7d2fe; padding: 12px 28px; border-radius: 10px;">
-                  ${otp}
-                </span>
-              </div>
-              <p style="font-size: 13px; color: #64748b; margin-bottom: 0;">This code is valid for 5 minutes. If you did not request this login, please ignore this email.</p>
-            </div>
-          `,
-        };
-        await transporter.sendMail(mailOptions);
+        await sendLoginOtpEmail({
+          email: user.email,
+          firstName: user.first_name,
+          otp,
+        });
         console.log(`✅ [Login OTP] Email sent successfully to ${user.email}`);
       } catch (mailErr) {
         console.warn(`⚠️ [Login OTP] Could not send email:`, mailErr.message);
@@ -307,6 +286,7 @@ const verifyLoginOTP = async (req, res) => {
     // Fetch full user record
     const [result] = await pool.query(
       `SELECT u.id, u.first_name, u.last_name, u.phone_code, u.phone, u.email, u.organization, o.name AS organization_type, u.is_active, COALESCE(u.is_profile_active, 1) AS is_profile_active, u.profile_deactivated_at, u.role_id, r.name AS role_name, COALESCE(h.profile_image, u.profile_image) AS profile_image, CASE WHEN u.is_email_verified = 1 THEN 1 ELSE 0 END AS is_email_verified,
+       u.location, u.user_type, u.headline, u.profile_completion, u.is_profile_completed,
        COALESCE(ap.is_super_admin, CASE WHEN u.id = 1 THEN 1 ELSE 0 END) AS is_super_admin,
        COALESCE(ap.role_title, 'Administrator') AS admin_role_title,
        COALESCE(ap.department, 'Management') AS admin_department,
@@ -325,6 +305,7 @@ const verifyLoginOTP = async (req, res) => {
     }
 
     const user = result[0];
+    user.is_profile_completed = UserModel.computeIsProfileCompleted(user) ? 1 : 0;
     const token = generateToken(user);
 
     // Update last_login & last_active
@@ -378,6 +359,178 @@ const verifyLoginOTP = async (req, res) => {
   }
 };
 
+// In-memory OTP storage for Apply Now Email + OTP flow (supports new & existing candidates)
+const applyEmailOtpStorage = new Map();
+
+const isUserActiveFlag = (val) => {
+  if (val === null || val === undefined) return false;
+  if (Buffer.isBuffer(val)) return val[0] === 1;
+  return Number(val) === 1 || val === true || val === "1";
+};
+
+const sendApplyEmailOTP = async (req, res) => {
+  try {
+    const { email } = req.body || {};
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ message: "Please enter a valid email address." });
+    }
+
+    const [rows] = await pool.query(
+      `SELECT id, first_name, role_id, is_active FROM users WHERE LOWER(email) = ? LIMIT 1`,
+      [cleanEmail]
+    );
+
+    let firstName = "";
+    if (rows && rows.length > 0) {
+      const existing = rows[0];
+      if (Number(existing.role_id) === 3) {
+        return res.status(403).json({
+          message: "This email belongs to a recruiter account. Please use a candidate email address.",
+        });
+      }
+      if (!isUserActiveFlag(existing.is_active)) {
+        return res.status(403).json({
+          message: "Your account has been suspended. Please contact support.",
+        });
+      }
+      firstName = existing.first_name || "";
+    }
+
+    const otp = crypto.randomInt(100000, 999999).toString();
+    applyEmailOtpStorage.set(cleanEmail, {
+      otp,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    });
+
+    console.log(`🔑 [Apply Email OTP] Generated OTP ${otp} for ${cleanEmail}`);
+
+    try {
+      await sendApplyOtpEmail({ email: cleanEmail, otp, firstName });
+      console.log(`✅ [Apply Email OTP] Email sent successfully to ${cleanEmail}`);
+    } catch (mailErr) {
+      console.warn(`⚠️ [Apply Email OTP] Could not send email:`, mailErr.message);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `OTP sent successfully to ${cleanEmail}`,
+      target: cleanEmail,
+    });
+  } catch (err) {
+    console.error("sendApplyEmailOTP error:", err);
+    return res.status(500).json({ message: err.message || "Failed to send OTP" });
+  }
+};
+
+const verifyApplyEmailOTP = async (req, res) => {
+  try {
+    const { email, otp, fcm_token } = req.body || {};
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    const cleanOtp = String(otp || "").trim();
+
+    if (!cleanEmail || !cleanOtp) {
+      return res.status(400).json({ message: "Email and OTP are required." });
+    }
+
+    const storedData = applyEmailOtpStorage.get(cleanEmail);
+    if (!storedData) {
+      return res.status(400).json({ message: "OTP expired or not found. Please request a new OTP." });
+    }
+
+    if (Date.now() > storedData.expiresAt) {
+      applyEmailOtpStorage.delete(cleanEmail);
+      return res.status(400).json({ message: "OTP has expired. Please request a new code." });
+    }
+
+    if (storedData.otp !== cleanOtp) {
+      return res.status(400).json({ message: "Invalid OTP. Please check the code and try again." });
+    }
+
+    applyEmailOtpStorage.delete(cleanEmail);
+
+    const [existingRows] = await pool.query(
+      `SELECT id, role_id, is_active FROM users WHERE LOWER(email) = ? LIMIT 1`,
+      [cleanEmail]
+    );
+
+    let userId;
+    if (!existingRows || existingRows.length === 0) {
+      const [insertRes] = await pool.query(
+        `INSERT INTO users (
+          role_id, first_name, last_name, phone_code, phone, email, password,
+          is_email_verified, is_profile_completed, is_active, allocated_seats,
+          created_date, last_login, last_active
+        ) VALUES (2, '', '', '+91', '', ?, '', 1, 0, 1, 0, NOW(), NOW(), NOW())`,
+        [cleanEmail]
+      );
+      userId = insertRes.insertId;
+    } else {
+      const existing = existingRows[0];
+      if (Number(existing.role_id) === 3) {
+        return res.status(403).json({
+          message: "This email belongs to a recruiter account. Please use a candidate email address.",
+        });
+      }
+      if (!isUserActiveFlag(existing.is_active)) {
+        return res.status(403).json({
+          message: "Your account has been suspended. Please contact support.",
+        });
+      }
+      userId = existing.id;
+      await pool
+        .query(`UPDATE users SET is_email_verified = 1, last_login = NOW(), last_active = NOW() WHERE id = ?`, [userId])
+        .catch(() => {});
+    }
+
+    const [result] = await pool.query(
+      `SELECT u.id, u.first_name, u.last_name, u.phone_code, u.phone, u.email, u.organization, o.name AS organization_type, u.is_active, COALESCE(u.is_profile_active, 1) AS is_profile_active, u.profile_deactivated_at, u.role_id, r.name AS role_name, COALESCE(h.profile_image, u.profile_image) AS profile_image, CASE WHEN u.is_email_verified = 1 THEN 1 ELSE 0 END AS is_email_verified,
+       u.location, u.user_type, u.headline, u.profile_completion, u.is_profile_completed,
+       COALESCE(ap.is_super_admin, CASE WHEN u.id = 1 THEN 1 ELSE 0 END) AS is_super_admin,
+       COALESCE(ap.role_title, 'Administrator') AS admin_role_title,
+       COALESCE(ap.department, 'Management') AS admin_department,
+       ap.permissions AS admin_permissions
+       FROM users AS u
+       INNER JOIN role AS r ON u.role_id = r.id
+       LEFT JOIN organization_type o ON u.organization_type_id = o.id
+       LEFT JOIN hr_profiles h ON u.id = h.user_id
+       LEFT JOIN admin_permissions ap ON u.id = ap.user_id
+       WHERE u.id = ?`,
+      [userId]
+    );
+
+    if (!result || result.length === 0) {
+      return res.status(404).json({ message: "User account not found" });
+    }
+
+    const user = result[0];
+    const isCompleted = UserModel.computeIsProfileCompleted(user);
+    user.is_profile_completed = isCompleted ? 1 : 0;
+    user.is_sub_recruiter = false;
+
+    if (fcm_token) {
+      await pool.query(`UPDATE users SET fcm_token = ? WHERE id = ?`, [fcm_token, user.id]).catch(() => {});
+      try {
+        await admin.messaging().subscribeToTopic(fcm_token, "allUsers");
+      } catch (e) {}
+    }
+
+    const token = generateToken(user);
+
+    return res.status(200).json({
+      success: true,
+      message: "Email verified successfully!",
+      token,
+      user,
+      data: [user],
+      is_profile_completed: isCompleted,
+    });
+  } catch (err) {
+    console.error("verifyApplyEmailOTP error:", err);
+    return res.status(500).json({ message: err.message || "Failed to verify OTP" });
+  }
+};
+
 module.exports = {
   login,
   dailyStreak,
@@ -385,4 +538,6 @@ module.exports = {
   changePassword,
   sendLoginOTP,
   verifyLoginOTP,
+  sendApplyEmailOTP,
+  verifyApplyEmailOTP,
 };

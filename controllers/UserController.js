@@ -791,9 +791,10 @@ const getUserProfile = async (request, response) => {
 };
 
 const isProfileUpdated = async (request, response) => {
-  const { email } = request.query;
+  const { email, user_id } = request.query;
+  const effectiveUserId = user_id || request.user?.id || null;
   try {
-    const result = await userModel.isProfileUpdated(email);
+    const result = await userModel.isProfileUpdated(email, effectiveUserId);
     response.status(200).send({
       message: "Data fetched successfully",
       data: result,

@@ -9,11 +9,34 @@ const generateOTP = () => {
   return crypto.randomInt(100000, 999999).toString();
 };
 
-const smtpHost = (process.env.SMTP_HOST || "gmail").trim();
-const smtpPort = Number(process.env.SMTP_PORT || 587);
+const cleanEnv = (value) =>
+  String(value || "")
+    .trim()
+    .replace(/^["']|["']$/g, "");
+
+const smtpHost = cleanEnv(process.env.SMTP_HOST) || "gmail";
+const smtpPort = Number(cleanEnv(process.env.SMTP_PORT) || 587);
 const isHostDomain = smtpHost.includes(".");
-const rawSmtpUser = (process.env.SMTP_USER || process.env.SMTP_FROM || "careerfastcontact@gmail.com").trim();
-const rawSmtpPass = (process.env.SMTP_PASS || "").trim();
+const isSesHost = /\.amazonaws\.com$/i.test(smtpHost);
+const isSecurePort = smtpPort === 465 || smtpPort === 2465;
+
+const getSenderEmail = () => {
+  const fromEnv = cleanEnv(process.env.SMTP_FROM);
+  if (fromEnv && fromEnv.includes("@")) return fromEnv;
+  const emailUser = cleanEnv(process.env.EMAIL_USER);
+  if (emailUser && emailUser.includes("@")) return emailUser;
+  const smtpUser = cleanEnv(process.env.SMTP_USER);
+  if (smtpUser && smtpUser.includes("@")) return smtpUser;
+  return "careerfastcontact@gmail.com";
+};
+
+const formatFromAddress = (displayName = "CareerFast") => {
+  const safeName = String(displayName || "CareerFast").replace(/"/g, "").trim() || "CareerFast";
+  return `"${safeName}" <${getSenderEmail()}>`;
+};
+
+const rawSmtpUser = cleanEnv(process.env.SMTP_USER) || getSenderEmail();
+const rawSmtpPass = cleanEnv(process.env.SMTP_PASS);
 const normalizedSmtpPass = /^[a-zA-Z]{4}(?:\s+[a-zA-Z]{4}){3}$/.test(rawSmtpPass)
   ? rawSmtpPass.replace(/\s+/g, "")
   : rawSmtpPass;
@@ -23,16 +46,17 @@ const transporter = nodemailer.createTransport({
     ? {
         host: smtpHost,
         port: smtpPort,
-        secure: smtpPort === 465,
+        secure: isSecurePort,
+        ...(!isSecurePort ? { requireTLS: true } : {}),
       }
     : {
         service: smtpHost,
       }),
   pool: true,
-  maxConnections: 2,
-  maxMessages: 50,
+  maxConnections: Number(process.env.SMTP_MAX_CONNECTIONS || (isSesHost ? 5 : 2)),
+  maxMessages: Number(process.env.SMTP_MAX_MESSAGES || (isSesHost ? 100 : 50)),
   rateDelta: 1000,
-  rateLimit: 1,
+  rateLimit: Number(process.env.SMTP_RATE_LIMIT || (isSesHost ? 10 : 1)),
   connectionTimeout: 15000,
   greetingTimeout: 15000,
   socketTimeout: 20000,
@@ -42,25 +66,45 @@ const transporter = nodemailer.createTransport({
   },
 });
 
-const maskEmail = (email) => {
-  const parts = String(email || "").split("@");
-  if (parts.length !== 2) return "(unset)";
-  return `${parts[0].slice(0, 2)}***@${parts[1]}`;
+const maskIdentity = (value) => {
+  const raw = String(value || "").trim();
+  if (!raw) return "(unset)";
+  if (raw.includes("@")) {
+    const parts = raw.split("@");
+    return `${parts[0].slice(0, 2)}***@${parts[1]}`;
+  }
+  if (raw.length <= 8) return `${raw.slice(0, 2)}***`;
+  return `${raw.slice(0, 4)}***${raw.slice(-4)}`;
 };
 
 const verifyEmailTransport = async () => {
   if (!normalizedSmtpPass) {
-    return { ok: false, error: `SMTP_PASS is not configured on the server (user: ${maskEmail(rawSmtpUser)}).` };
+    return {
+      ok: false,
+      error: `SMTP_PASS is not configured on the server (user: ${maskIdentity(rawSmtpUser)}).`,
+    };
   }
   try {
     await transporter.verify();
-    return { ok: true };
+    return {
+      ok: true,
+      provider: isSesHost ? "aws-ses" : isHostDomain ? "custom-smtp" : smtpHost,
+      host: smtpHost,
+      port: smtpPort,
+      from: getSenderEmail(),
+    };
   } catch (err) {
     const msg = err?.message || "SMTP connection verification failed";
-    if (/535|5\.7\.8|BadCredentials|Invalid login/i.test(msg)) {
+    if (/535|5\.7\.8|BadCredentials|Invalid login|Authentication Credentials Invalid/i.test(msg)) {
+      if (isSesHost) {
+        return {
+          ok: false,
+          error: `Amazon SES rejected SMTP login for ${maskIdentity(rawSmtpUser)} on ${smtpHost}:${smtpPort}. Ensure you are using SES SMTP credentials (not IAM console keys) created for the same AWS region, and that SMTP_FROM (${getSenderEmail()}) is a verified SES identity. (${msg})`,
+        };
+      }
       return {
         ok: false,
-        error: `Gmail rejected SMTP login for ${maskEmail(rawSmtpUser)}. Check production .env SMTP_USER and use a valid 16-character Google App Password in SMTP_PASS. (${msg})`,
+        error: `SMTP server rejected login for ${maskIdentity(rawSmtpUser)}. Check SMTP_USER and SMTP_PASS in .env. (${msg})`,
       };
     }
     return { ok: false, error: msg };
@@ -88,7 +132,7 @@ const sendVerificationEmail = async (email, role_id) => {
 
     const otp = generateOTP();
     const mailOptions = {
-      from: `"CareerFast" <${process.env.SMTP_FROM || process.env.SMTP_USER || process.env.EMAIL_USER || "careerfastcontact@gmail.com"}>`,
+      from: formatFromAddress("CareerFast"),
       to: email,
       subject: "Your Email Verification OTP",
       text: `Your OTP for email verification is: ${otp}`,
@@ -169,7 +213,7 @@ const VerifyEmail = async (email) => {
     const normEmail = (email || '').toLowerCase().trim();
     const otp = generateOTP();
     const mailOptions = {
-      from: `"CareerFast" <${process.env.SMTP_FROM || process.env.SMTP_USER || process.env.EMAIL_USER || "careerfastcontact@gmail.com"}>`,
+      from: formatFromAddress("CareerFast"),
       to: normEmail,
       subject: "CareerFast - Work Email Verification OTP",
       text: `Your OTP for work email verification is: ${otp}`,
@@ -323,7 +367,7 @@ const sendApplicationStatusEmail = async (candidateEmail, candidateName, jobTitl
     }
 
     const mailOptions = {
-      from: `"CareerFast" <${process.env.SMTP_FROM}>`,
+      from: formatFromAddress("CareerFast"),
       to: candidateEmail,
       subject: subject,
       html: htmlContent,
@@ -422,7 +466,7 @@ const sendCompetitionRegistrationEmail = async (registrationData) => {
     `;
 
     const mailOptions = {
-      from: `"CareerFast Competitions" <${process.env.SMTP_FROM}>`,
+      from: formatFromAddress("CareerFast Competitions"),
       to: "careerfastcontact@gmail.com",
       subject: subject,
       html: htmlContent,
@@ -529,7 +573,7 @@ const sendMentorQueryEmail = async (queryData) => {
     `;
 
     const mailOptions = {
-      from: `"CareerFast Mentors" <${process.env.SMTP_FROM}>`,
+      from: formatFromAddress("CareerFast Mentors"),
       to: "careerfastcontact@gmail.com",
       subject: subject,
       html: htmlContent,
@@ -590,7 +634,7 @@ const sendTeamMemberInviteEmail = async (email, password, recruiterName) => {
     `;
 
     const mailOptions = {
-      from: `"CareerFast Notifications" <${process.env.SMTP_FROM}>`,
+      from: formatFromAddress("CareerFast Notifications"),
       to: email,
       subject: subject,
       html: htmlContent,
@@ -784,7 +828,7 @@ const sendCandidateWelcomeEmail = async ({ email, first_name, last_name }) => {
     `;
 
     const mailOptions = {
-      from: `"CareerFast" <${process.env.SMTP_FROM || process.env.SMTP_USER || "careerfastcontact@gmail.com"}>`,
+      from: formatFromAddress("CareerFast"),
       to: email,
       subject: subject,
       html: htmlContent,
@@ -991,7 +1035,7 @@ const sendCandidateDirectEmail = async ({
     `;
 
     const mailOptions = {
-      from: `"${companyName || recruiterName || 'CareerFast'}" <${process.env.SMTP_FROM || process.env.SMTP_USER || 'careerfastcontact@gmail.com'}>`,
+      from: formatFromAddress(companyName || recruiterName || "CareerFast"),
       replyTo: recruiterEmail || undefined,
       to: candidateEmail,
       subject: formattedSubject,
@@ -1219,7 +1263,7 @@ const sendRecruiterWelcomeEmail = async ({
     `;
 
     const mailOptions = {
-      from: `"CareerFast Recruiter Portal" <${process.env.SMTP_FROM || process.env.SMTP_USER || 'careerfastcontact@gmail.com'}>`,
+      from: formatFromAddress("CareerFast Recruiter Portal"),
       to: email,
       subject: subject,
       html: htmlContent,
@@ -1702,7 +1746,7 @@ const sendApplicationConfirmationEmail = async ({
     if (companyLogoAttachment) attachments.push(companyLogoAttachment);
 
     const mailOptions = {
-      from: `"${cleanCompanyName ? `${cleanCompanyName} via CareerFast` : 'CareerFast Applications'}" <${process.env.SMTP_FROM || process.env.SMTP_USER || 'careerfastcontact@gmail.com'}>`,
+      from: formatFromAddress(cleanCompanyName ? `${cleanCompanyName} via CareerFast` : "CareerFast Applications"),
       to: candidateEmail,
       subject: subject,
       html: htmlContent,
@@ -2000,7 +2044,7 @@ const sendJobNviteEmail = async ({
     `;
 
     const mailOptions = {
-      from: `"${companyName || recruiterName || "CareerFast"} (via CareerFast Cfast)" <${process.env.SMTP_FROM || process.env.SMTP_USER || "careerfastcontact@gmail.com"}>`,
+      from: formatFromAddress(`${companyName || recruiterName || "CareerFast"} (via CareerFast Cfast)`),
       replyTo: recruiterEmail || undefined,
       to: candidateEmail,
       subject: emailSubject,
@@ -2412,7 +2456,7 @@ const sendBulkCandidateWelcomeEmail = async ({
     `;
 
     const mailOptions = {
-      from: `"CareerFast" <${process.env.SMTP_FROM || process.env.SMTP_USER || "careerfastcontact@gmail.com"}>`,
+      from: formatFromAddress("CareerFast"),
       to: email,
       subject,
       html: htmlContent,
@@ -2424,7 +2468,7 @@ const sendBulkCandidateWelcomeEmail = async ({
     return { success: true, messageId: info?.messageId };
   } catch (error) {
     const errMsg = error?.message || "";
-    const quotaExceeded = /550.*5\.4\.5|daily.*quota|sending.*limit|421.*4\.7\.0/i.test(errMsg);
+    const quotaExceeded = /550.*5\.4\.5|daily.*quota|sending.*limit|421.*4\.7\.0|throttling.*failure|maximum sending rate|daily message quota/i.test(errMsg);
     console.error(`[EmailModel] Error sending bulk candidate welcome email to ${email}:`, errMsg);
     return { success: false, quotaExceeded, error: errMsg };
   }
@@ -2511,7 +2555,7 @@ const sendWebsiteLeadEmail = async (leadData = {}) => {
     `;
 
     const mailOptions = {
-      from: `"CareerFast Leads" <${process.env.SMTP_FROM || process.env.SMTP_USER || "careerfastcontact@gmail.com"}>`,
+      from: formatFromAddress("CareerFast Leads"),
       replyTo: email && email.includes("@") ? email : undefined,
       to: recipient,
       subject,
@@ -2527,8 +2571,81 @@ const sendWebsiteLeadEmail = async (leadData = {}) => {
   }
 };
 
+const buildOtpEmailHtml = ({ heading, intro, otp, accentColor = "#5f2eea", firstName = "" }) => {
+  const greetingName = firstName && String(firstName).trim() ? String(firstName).trim() : "Candidate";
+  return `
+      <div style="font-family: Arial, sans-serif; max-width: 500px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
+        <h2 style="color: ${accentColor}; margin-top: 0;">${heading}</h2>
+        <p style="font-size: 15px; color: #334155;">Hello <strong>${greetingName}</strong>,</p>
+        <p style="font-size: 14px; color: #475569;">${intro}</p>
+        <div style="margin: 24px 0; text-align: center;">
+          <span style="display: inline-block; font-size: 32px; font-weight: 700; letter-spacing: 8px; color: ${accentColor}; background: #f5f3ff; border: 1px solid #c7d2fe; padding: 12px 28px; border-radius: 10px;">
+            ${otp}
+          </span>
+        </div>
+        <p style="font-size: 13px; color: #64748b; margin-bottom: 0;">This code is valid for 5 minutes. If you did not request this, please ignore this email.</p>
+      </div>
+    `;
+};
+
+const sendApplyOtpEmail = async ({ email, otp, firstName = "" }) => {
+  const mailOptions = {
+    from: formatFromAddress("CareerFast Security"),
+    to: email,
+    subject: "Your CareerFast Verification OTP",
+    text: `Your CareerFast verification OTP is ${otp}. Valid for 5 minutes.`,
+    html: buildOtpEmailHtml({
+      heading: "CareerFast Email Verification",
+      intro: "Use the following 6-digit One-Time Password (OTP) to continue to CareerFast:",
+      otp,
+      accentColor: "#5f2eea",
+      firstName,
+    }),
+  };
+  return transporter.sendMail(mailOptions);
+};
+
+const sendLoginOtpEmail = async ({ email, otp, firstName = "" }) => {
+  const mailOptions = {
+    from: formatFromAddress("CareerFast Security"),
+    to: email,
+    subject: "Your CareerFast Login OTP",
+    text: `Your CareerFast login OTP is ${otp}. Valid for 5 minutes.`,
+    html: buildOtpEmailHtml({
+      heading: "CareerFast Login Verification",
+      intro: "Use the following 6-digit One-Time Password (OTP) to securely sign in to your CareerFast account:",
+      otp,
+      accentColor: "#4f46e5",
+      firstName,
+    }),
+  };
+  return transporter.sendMail(mailOptions);
+};
+
+const sendTestEmail = async (toEmail) => {
+  const mailOptions = {
+    from: formatFromAddress("CareerFast"),
+    to: toEmail,
+    subject: "CareerFast Amazon SES SMTP Test",
+    text: `CareerFast SMTP test succeeded via ${smtpHost}:${smtpPort} at ${new Date().toISOString()}.`,
+    html: `<p>CareerFast SMTP test succeeded via <strong>${smtpHost}:${smtpPort}</strong> at ${new Date().toISOString()}.</p>`,
+  };
+  return transporter.sendMail(mailOptions);
+};
+
+const closeEmailTransport = () => {
+  if (typeof transporter.close === "function") {
+    transporter.close();
+  }
+};
+
 module.exports = {
   verifyEmailTransport,
+  closeEmailTransport,
+  getSenderEmail,
+  sendTestEmail,
+  sendApplyOtpEmail,
+  sendLoginOtpEmail,
   sendJobNviteEmail,
   sendVerificationEmail,
   verifyOTP,
