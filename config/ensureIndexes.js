@@ -35,6 +35,98 @@ async function ensureDatabaseIndexes() {
   };
 
   try {
+    // 0. Ensure created_date / created_at columns NEVER auto-update on row edits
+    try {
+      const [onUpdateCols] = await pool.query(`
+        SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE
+        FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND COLUMN_NAME IN ('created_date', 'created_at')
+          AND EXTRA LIKE '%on update%'
+      `);
+      for (const col of onUpdateCols) {
+        const nullSql = col.IS_NULLABLE === 'NO' ? 'NOT NULL' : 'NULL';
+        await pool.query(
+          `ALTER TABLE \`${col.TABLE_NAME}\` MODIFY COLUMN \`${col.COLUMN_NAME}\` ${col.COLUMN_TYPE} ${nullSql} DEFAULT CURRENT_TIMESTAMP`
+        );
+        console.log(`⚡ [DB Schema] Stripped ON UPDATE CURRENT_TIMESTAMP from ${col.TABLE_NAME}.${col.COLUMN_NAME}`);
+      }
+    } catch (stripErr) {
+      console.warn("⚠️ [DB Schema] Could not strip ON UPDATE from created columns:", stripErr.message);
+    }
+
+    // 0b. Repair historical users.created_date rows overwritten by the previous ON UPDATE trigger
+    try {
+      const [userDateRows] = await pool.query(`
+        SELECT u.id, u.created_date,
+          LEAST(
+            u.created_date,
+            COALESCE(IF(u.last_login >= '2020-01-01', u.last_login, NULL), u.created_date),
+            COALESCE(aj.d, u.created_date),
+            COALESCE(udu.d, u.created_date),
+            COALESCE(ua.d, u.created_date),
+            COALESCE(usj.d, u.created_date)
+          ) AS earliest_d
+        FROM users u
+        LEFT JOIN (SELECT userId, MIN(created_at) AS d FROM applied_jobs WHERE created_at >= '2020-01-01' GROUP BY userId) aj ON aj.userId = u.id
+        LEFT JOIN (SELECT user_id, MIN(created_at) AS d FROM user_daily_usage WHERE created_at >= '2020-01-01' GROUP BY user_id) udu ON udu.user_id = u.id
+        LEFT JOIN (SELECT user_id, MIN(created_date) AS d FROM user_address WHERE created_date >= '2020-01-01' GROUP BY user_id) ua ON ua.user_id = u.id
+        LEFT JOIN (SELECT user_id, MIN(created_date) AS d FROM user_saved_jobs WHERE created_date >= '2020-01-01' GROUP BY user_id) usj ON usj.user_id = u.id
+        ORDER BY u.id DESC
+      `);
+
+      const toMs = (s) => {
+        if (!s) return NaN;
+        return new Date(String(s).replace(' ', 'T')).getTime();
+      };
+      const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+      let minSeenMs = null;
+      let minSeenStr = null;
+      const repairs = [];
+
+      for (const r of userDateRows) {
+        const curMs = toMs(r.created_date);
+        if (!Number.isFinite(curMs)) continue;
+        const earlyMs = toMs(r.earliest_d);
+        let targetStr = null;
+
+        if (Number.isFinite(earlyMs) && curMs - earlyMs > ONE_DAY_MS) {
+          targetStr = r.earliest_d;
+        }
+        const checkMs = targetStr ? toMs(targetStr) : curMs;
+        if (minSeenMs !== null && checkMs - minSeenMs > ONE_DAY_MS) {
+          targetStr = minSeenStr;
+        }
+        if (targetStr && targetStr !== r.created_date) {
+          repairs.push({ id: r.id, to: targetStr });
+        }
+
+        const effectiveMs = targetStr ? toMs(targetStr) : curMs;
+        if (minSeenMs === null || effectiveMs < minSeenMs) {
+          minSeenMs = effectiveMs;
+          minSeenStr = targetStr || r.created_date;
+        }
+      }
+
+      if (repairs.length > 0) {
+        const CHUNK_SIZE = 100;
+        for (let i = 0; i < repairs.length; i += CHUNK_SIZE) {
+          const chunk = repairs.slice(i, i + CHUNK_SIZE);
+          const caseSql = chunk.map(() => "WHEN ? THEN ?").join(" ");
+          const caseParams = chunk.flatMap((item) => [item.id, item.to]);
+          const idPlaceholders = chunk.map(() => "?").join(",");
+          const idParams = chunk.map((item) => item.id);
+          await pool.query(
+            `UPDATE users SET created_date = CASE id ${caseSql} END WHERE id IN (${idPlaceholders})`,
+            [...caseParams, ...idParams]
+          );
+        }
+        console.log(`⚡ [DB Schema] Restored created_date for ${repairs.length} previously overwritten user rows`);
+      }
+    } catch (repairErr) {
+      console.warn("⚠️ [DB Schema] created_date repair check skipped:", repairErr.message);
+    }
+
     // Indexes and columns on `users`
     await ensureColumn("users", "profile_completion", "INT NOT NULL DEFAULT 0");
     await ensureIndex("users", "idx_users_role_active", "role_id, is_active, created_date");
