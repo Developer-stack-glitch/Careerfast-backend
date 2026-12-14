@@ -232,13 +232,13 @@ const UserModel = {
           filterParams.push(...regDateParams);
         }
       } else if (status === 'Complete' || status === 'Completed') {
-        filterWhere += ` AND u.profile_completion >= 80`;
+        filterWhere += ` AND COALESCE(u.profile_completion, 0) >= 80`;
         if (hasDateFilter) {
           filterWhere += ` AND (${regDateCond})`;
           filterParams.push(...regDateParams);
         }
       } else if (status === 'Uncompleted' || status === 'Incomplete') {
-        filterWhere += ` AND u.profile_completion < 80`;
+        filterWhere += ` AND COALESCE(u.profile_completion, 0) < 80`;
         if (hasDateFilter) {
           filterWhere += ` AND (${regDateCond})`;
           filterParams.push(...regDateParams);
@@ -302,8 +302,8 @@ const UserModel = {
               SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) as active,
               SUM(CASE WHEN is_active = 0 OR is_active IS NULL THEN 1 ELSE 0 END) as pending,
               COUNT(*) as new_registered,
-              SUM(CASE WHEN profile_completion >= 80 THEN 1 ELSE 0 END) as completed,
-              SUM(CASE WHEN profile_completion < 80 THEN 1 ELSE 0 END) as uncompleted
+              SUM(CASE WHEN COALESCE(profile_completion, 0) >= 80 THEN 1 ELSE 0 END) as completed,
+              SUM(CASE WHEN COALESCE(profile_completion, 0) < 80 THEN 1 ELSE 0 END) as uncompleted
             FROM users u
             ${baseWhere} AND (${regDateCond})
           `;
@@ -336,8 +336,8 @@ const UserModel = {
             SUM(CASE WHEN is_active = 0 OR is_active IS NULL THEN 1 ELSE 0 END) as pending,
             SUM(CASE WHEN u.created_date >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 ELSE 0 END) as new_registered,
             SUM(CASE WHEN u.last_login IS NOT NULL OR u.last_active IS NOT NULL THEN 1 ELSE 0 END) as last_login,
-            SUM(CASE WHEN profile_completion >= 80 THEN 1 ELSE 0 END) as completed,
-            SUM(CASE WHEN profile_completion < 80 THEN 1 ELSE 0 END) as uncompleted
+            SUM(CASE WHEN COALESCE(profile_completion, 0) >= 80 THEN 1 ELSE 0 END) as completed,
+            SUM(CASE WHEN COALESCE(profile_completion, 0) < 80 THEN 1 ELSE 0 END) as uncompleted
           FROM users u
           ${baseWhere}
         `;
