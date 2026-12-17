@@ -1176,16 +1176,31 @@ const getJobPosts = async (request, response) => {
   if (body.sort_key) filters.sort_key = body.sort_key;
   if (body.sort_direction) filters.sort_direction = body.sort_direction;
 
+  const isAdminOrInternal = Boolean(
+    body.include_stats ||
+    body.admin_user_id ||
+    body.user_id ||
+    body.approval_status === 'all' ||
+    body.approval_status === 'pending' ||
+    hasValidPreview
+  );
+
   try {
     const posts = await JobsModel.getJobPosts(filters);
-    if (posts && Array.isArray(posts.data)) {
-      posts.data = await batchEnrichJobsWithRecruiterInfo(posts.data);
-    } else if (Array.isArray(posts)) {
-      const enriched = await batchEnrichJobsWithRecruiterInfo(posts);
-      return response.status(200).send({
-        message: "Job posts fetched successfully",
-        data: enriched,
-      });
+    if (isAdminOrInternal) {
+      if (posts && Array.isArray(posts.data)) {
+        const enrichedData = await batchEnrichJobsWithRecruiterInfo(posts.data);
+        return response.status(200).send({
+          message: "Job posts fetched successfully",
+          data: { ...posts, data: enrichedData },
+        });
+      } else if (Array.isArray(posts)) {
+        const enriched = await batchEnrichJobsWithRecruiterInfo(posts);
+        return response.status(200).send({
+          message: "Job posts fetched successfully",
+          data: enriched,
+        });
+      }
     }
 
     response.status(200).send({
@@ -2646,29 +2661,29 @@ const batchEnrichJobsWithRecruiterInfo = async (rawList) => {
   if (userIds.length === 0) return rawList;
 
   try {
-    const [userRows] = await pool.query(
-      "SELECT id, role_id, first_name, last_name, email FROM users WHERE id IN (?)",
-      [userIds]
-    );
+    const [[userRows], [subRows], [activeCountRows]] = await Promise.all([
+      pool.query(
+        "SELECT id, role_id, first_name, last_name, email FROM users WHERE id IN (?)",
+        [userIds]
+      ),
+      pool.query(
+        `SELECT rs.recruiter_id, sp.name AS plan_name, sp.active_job_limit
+         FROM recruiter_subscriptions rs
+         JOIN subscription_plans sp ON rs.plan_id = sp.id
+         WHERE rs.recruiter_id IN (?)
+         ORDER BY rs.id ASC`,
+        [userIds]
+      ),
+      pool.query(
+        `SELECT user_id, COUNT(*) AS count
+         FROM job_post
+         WHERE user_id IN (?) AND (is_closed = 0 OR is_closed IS NULL) AND approval_status = 'approved'
+         GROUP BY user_id`,
+        [userIds]
+      ),
+    ]);
     const userMap = new Map(userRows.map(u => [u.id, u]));
-
-    const [subRows] = await pool.query(
-      `SELECT rs.recruiter_id, sp.name AS plan_name, sp.active_job_limit
-       FROM recruiter_subscriptions rs
-       JOIN subscription_plans sp ON rs.plan_id = sp.id
-       WHERE rs.recruiter_id IN (?)
-       ORDER BY rs.id ASC`,
-      [userIds]
-    );
     const subMap = new Map(subRows.map(s => [s.recruiter_id, s]));
-
-    const [activeCountRows] = await pool.query(
-      `SELECT user_id, COUNT(*) AS count
-       FROM job_post
-       WHERE user_id IN (?) AND (is_closed = 0 OR is_closed IS NULL) AND approval_status = 'approved'
-       GROUP BY user_id`,
-      [userIds]
-    );
     const countMap = new Map(activeCountRows.map(c => [c.user_id, c.count]));
 
     return rawList.map(job => {

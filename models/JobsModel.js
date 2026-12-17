@@ -3169,7 +3169,7 @@ const JobsModel = {
     try {
       const cleanQ = (query || "").trim().toLowerCase();
       const cacheKey = `${type}:${cleanQ}`;
-      
+
       // In-memory caching for sub-millisecond response times
       if (!global.__suggestionCache) {
         global.__suggestionCache = new Map();
@@ -3251,7 +3251,7 @@ const JobsModel = {
           (async () => {
             try {
               const roleMap = new Map();
-              
+
               // Add matching standard roles first (instant high priority)
               const startsWithR = standardRoles.filter(r => r.toLowerCase().startsWith(cleanQ));
               const containsR = standardRoles.filter(r => !r.toLowerCase().startsWith(cleanQ) && r.toLowerCase().includes(cleanQ));
@@ -3315,7 +3315,7 @@ const JobsModel = {
                       }
                     });
                   }
-                } catch (err) {}
+                } catch (err) { }
               });
 
               suggestions.skills = Array.from(skillMap.values()).slice(0, 8);
@@ -3442,7 +3442,7 @@ const JobsModel = {
                       }
                     }
                   });
-                } catch (err) {}
+                } catch (err) { }
               });
 
               // If no city matched in standardLocations or DB, fallback to geocoder for actual cities only
@@ -4132,13 +4132,13 @@ const JobsModel = {
     }
   },
 
+  warmCache: async () => {
+    try {
+      await JobsModel.getHomePageStats();
+      await JobsModel.getTrendingSearches();
+      await JobsModel.getTopCompanies(12);
+    } catch (_) { }
+  },
 };
-
-// Pre-warm high-frequency homepage caches in the background
-setTimeout(() => {
-  JobsModel.getHomePageStats().catch(() => {});
-  JobsModel.getTrendingSearches().catch(() => {});
-  JobsModel.getTopCompanies(12).catch(() => {});
-}, 1000);
 
 module.exports = JobsModel;

@@ -36,6 +36,7 @@ async function ensureDatabaseIndexes() {
 
   try {
     // 0. Ensure created_date / created_at columns NEVER auto-update on row edits
+    let strippedOnUpdate = false;
     try {
       const [onUpdateCols] = await pool.query(`
         SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE
@@ -49,14 +50,15 @@ async function ensureDatabaseIndexes() {
         await pool.query(
           `ALTER TABLE \`${col.TABLE_NAME}\` MODIFY COLUMN \`${col.COLUMN_NAME}\` ${col.COLUMN_TYPE} ${nullSql} DEFAULT CURRENT_TIMESTAMP`
         );
+        strippedOnUpdate = true;
         console.log(`⚡ [DB Schema] Stripped ON UPDATE CURRENT_TIMESTAMP from ${col.TABLE_NAME}.${col.COLUMN_NAME}`);
       }
     } catch (stripErr) {
       console.warn("⚠️ [DB Schema] Could not strip ON UPDATE from created columns:", stripErr.message);
     }
 
-    // 0b. Repair historical users.created_date rows overwritten by the previous ON UPDATE trigger
-    try {
+    // 0b. Repair historical users.created_date rows only when an ON UPDATE trigger was just stripped
+    if (strippedOnUpdate) try {
       const [userDateRows] = await pool.query(`
         SELECT u.id, u.created_date,
           LEAST(
@@ -225,44 +227,47 @@ async function ensureDatabaseIndexes() {
     }
 
     try {
-      await pool.query(`DROP TRIGGER IF EXISTS trg_users_media_insert`);
-      await pool.query(`
-        CREATE TRIGGER trg_users_media_insert BEFORE INSERT ON users
-        FOR EACH ROW
-        BEGIN
-          SET NEW.profile_image_src = CASE
-            WHEN NEW.profile_image IS NULL OR NEW.profile_image = '' OR NEW.profile_image = 'null' THEN NULL
-            WHEN NEW.profile_image LIKE 'http%' OR NEW.profile_image LIKE '/uploads/%' THEN LEFT(NEW.profile_image, 512)
-            ELSE '__BLOB__'
-          END;
-          SET NEW.resume_src = CASE
-            WHEN NEW.resume IS NULL OR NEW.resume = '' OR NEW.resume = 'null' THEN NULL
-            WHEN NEW.resume LIKE 'http%' OR NEW.resume LIKE '/uploads/%' THEN LEFT(NEW.resume, 512)
-            ELSE '__BLOB__'
-          END;
-        END
-      `);
-      await pool.query(`DROP TRIGGER IF EXISTS trg_users_media_update`);
-      await pool.query(`
-        CREATE TRIGGER trg_users_media_update BEFORE UPDATE ON users
-        FOR EACH ROW
-        BEGIN
-          IF NOT (NEW.profile_image <=> OLD.profile_image) THEN
+      const [existingTriggers] = await pool.query(`SHOW TRIGGERS WHERE \`Table\` = 'users' AND \`Trigger\` IN ('trg_users_media_insert', 'trg_users_media_update')`);
+      if (existingTriggers.length < 2) {
+        await pool.query(`DROP TRIGGER IF EXISTS trg_users_media_insert`);
+        await pool.query(`
+          CREATE TRIGGER trg_users_media_insert BEFORE INSERT ON users
+          FOR EACH ROW
+          BEGIN
             SET NEW.profile_image_src = CASE
               WHEN NEW.profile_image IS NULL OR NEW.profile_image = '' OR NEW.profile_image = 'null' THEN NULL
               WHEN NEW.profile_image LIKE 'http%' OR NEW.profile_image LIKE '/uploads/%' THEN LEFT(NEW.profile_image, 512)
               ELSE '__BLOB__'
             END;
-          END IF;
-          IF NOT (NEW.resume <=> OLD.resume) THEN
             SET NEW.resume_src = CASE
               WHEN NEW.resume IS NULL OR NEW.resume = '' OR NEW.resume = 'null' THEN NULL
               WHEN NEW.resume LIKE 'http%' OR NEW.resume LIKE '/uploads/%' THEN LEFT(NEW.resume, 512)
               ELSE '__BLOB__'
             END;
-          END IF;
-        END
-      `);
+          END
+        `);
+        await pool.query(`DROP TRIGGER IF EXISTS trg_users_media_update`);
+        await pool.query(`
+          CREATE TRIGGER trg_users_media_update BEFORE UPDATE ON users
+          FOR EACH ROW
+          BEGIN
+            IF NOT (NEW.profile_image <=> OLD.profile_image) THEN
+              SET NEW.profile_image_src = CASE
+                WHEN NEW.profile_image IS NULL OR NEW.profile_image = '' OR NEW.profile_image = 'null' THEN NULL
+                WHEN NEW.profile_image LIKE 'http%' OR NEW.profile_image LIKE '/uploads/%' THEN LEFT(NEW.profile_image, 512)
+                ELSE '__BLOB__'
+              END;
+            END IF;
+            IF NOT (NEW.resume <=> OLD.resume) THEN
+              SET NEW.resume_src = CASE
+                WHEN NEW.resume IS NULL OR NEW.resume = '' OR NEW.resume = 'null' THEN NULL
+                WHEN NEW.resume LIKE 'http%' OR NEW.resume LIKE '/uploads/%' THEN LEFT(NEW.resume, 512)
+                ELSE '__BLOB__'
+              END;
+            END IF;
+          END
+        `);
+      }
     } catch (trgErr) {
       console.warn("⚠️ [DB Schema] Trigger setup skipped:", trgErr.message);
     }

@@ -8,9 +8,6 @@ const Routes = require("./routes/Routes");
 const pool = require("./config/dbConfig"); // your MySQL connection pool
 const ensureDatabaseIndexes = require("./config/ensureIndexes");
 
-// Verify and create database performance indexes
-ensureDatabaseIndexes();
-
 const app = express();
 
 // =======================
@@ -91,13 +88,26 @@ process.on("uncaughtException", (error) => {
 });
 
 const PORT = 3006;
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`⚡ Server running at http://0.0.0.0:${PORT}`);
-  setTimeout(() => {
-    try {
-      const CandidateSearchModel = require("./models/CandidateSearchModel");
-      CandidateSearchModel.warmCache();
-    } catch (_) {}
-  }, 1500);
-});
+
+(async () => {
+  try {
+    await ensureDatabaseIndexes();
+  } catch (err) {
+    console.warn("⚠️ Startup index check warning:", err.message);
+  }
+
+  app.listen(PORT, () => {
+    console.log(`⚡ Server running at http://0.0.0.0:${PORT}`);
+    setTimeout(async () => {
+      try {
+        const JobsModel = require("./models/JobsModel");
+        await JobsModel.warmCache();
+      } catch (_) {}
+      try {
+        const CandidateSearchModel = require("./models/CandidateSearchModel");
+        await CandidateSearchModel.warmCache();
+      } catch (_) {}
+    }, 1000);
+  });
+})();
 
