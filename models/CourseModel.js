@@ -179,7 +179,10 @@ const CourseModel = {
 
     getBySlug: async (slug) => {
         try {
-            const [rows] = await db.execute("SELECT * FROM courses WHERE slug = ?", [slug || null]);
+            let [rows] = await db.execute("SELECT * FROM courses WHERE slug = ?", [slug || null]);
+            if (rows.length === 0 && slug) {
+                [rows] = await db.execute("SELECT * FROM courses WHERE LOWER(TRIM(slug)) = LOWER(TRIM(?)) LIMIT 1", [String(slug)]);
+            }
             if (rows.length === 0) return { success: false, message: "Course not found" };
             return { success: true, data: rows[0] };
         } catch (error) {
