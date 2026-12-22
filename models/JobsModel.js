@@ -2068,7 +2068,8 @@ const JobsModel = {
     location,
     description,
     id,
-    user_id
+    user_id,
+    industry = null
   ) => {
     try {
       const [chechId] = await pool.query(
@@ -2087,7 +2088,8 @@ const JobsModel = {
                               currently_working = ?,
                               skills = ?,
                               location = ?,
-                              description = ?
+                              description = ?,
+                              industry = ?
                           WHERE id = ? AND user_id = ?`;
       const values = [
         job_title,
@@ -2099,6 +2101,7 @@ const JobsModel = {
         JSON.stringify(skills),
         location,
         description,
+        industry || null,
         id,
         user_id,
       ];
@@ -2124,9 +2127,10 @@ const JobsModel = {
                               currently_working,
                               skills,
                               location,
-                              description
+                              description,
+                              industry
                           )
-                          VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+                          VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
           const values = [
             user_id,
             e.job_title,
@@ -2138,6 +2142,7 @@ const JobsModel = {
             JSON.stringify(e.skills || []),
             e.location || null,
             e.description || null,
+            e.industry || null,
           ];
           const [result] = await pool.query(insertQuery, values);
           insertedIds.push(result.insertId);

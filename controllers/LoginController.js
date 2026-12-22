@@ -84,10 +84,12 @@ const login = async (request, response) => {
       throw new Error("Invalid username or password");
     }
   } catch (error) {
-    const isSuspended = error.message && error.message.toLowerCase().includes("suspended");
-    response.status(isSuspended ? 403 : 500).json({
-      message: error.message || "Error while login",
-      details: error.message,
+    const msg = error.message || "Error while login";
+    const isSuspended = msg.toLowerCase().includes("suspended");
+    const isAuthError = /invalid|not allowed|authorized/i.test(msg);
+    response.status(isSuspended ? 403 : isAuthError ? 401 : 500).json({
+      message: msg,
+      details: msg,
       account_suspended: isSuspended,
     });
   }
@@ -95,7 +97,10 @@ const login = async (request, response) => {
 
 // controller
 const dailyStreak = async (req, res) => {
-  const { user_id } = req.body;
+  const user_id = Number(req.user?.role_id) === 1 && req.body?.user_id ? req.body.user_id : req.user?.id;
+  if (!user_id) {
+    return res.status(401).json({ message: "Authentication required" });
+  }
   try {
     await LoginModel.dailyStreak(user_id); // insert today's usage
     const streakData = await LoginModel.getDailyStreak(user_id);
@@ -116,7 +121,10 @@ const dailyStreak = async (req, res) => {
 
 
 const getDailyStreak = async (request, response) => {
-  const { user_id } = request.query;
+  const user_id = Number(request.user?.role_id) === 1 && request.query?.user_id ? request.query.user_id : request.user?.id;
+  if (!user_id) {
+    return response.status(401).json({ message: "Authentication required" });
+  }
   try {
     const streaks = await LoginModel.getDailyStreak(user_id);
     return response.status(200).json({
@@ -133,9 +141,16 @@ const getDailyStreak = async (request, response) => {
 
 const changePassword = async (request, response) => {
   const { user_id, currentPassword, newPassword } = request.body;
+  const effectiveUserId = Number(request.user?.role_id) === 1 && user_id ? user_id : request.user?.id;
+  if (!effectiveUserId) {
+    return response.status(401).json({ message: "Authentication required" });
+  }
+  if (!currentPassword || !newPassword || String(newPassword).length < 8) {
+    return response.status(400).json({ message: "Current password and a new password (at least 8 characters) are required." });
+  }
   try {
     const result = await LoginModel.changePassword(
-      user_id,
+      effectiveUserId,
       currentPassword,
       newPassword
     );
@@ -144,22 +159,34 @@ const changePassword = async (request, response) => {
       data: result,
     });
   } catch (error) {
-    response.status(500).json({
-      message: "Error while changing password",
+    const isInvalid = /invalid/i.test(error.message || "");
+    response.status(isInvalid ? 400 : 500).json({
+      message: isInvalid ? error.message : "Error while changing password",
       details: error.message,
     });
   }
 };
 
 const generateToken = (user) => {
+  if (!process.env.JWT_SECRET) {
+    throw new Error("JWT_SECRET environment variable is not configured.");
+  }
   return jwt.sign(
-    { id: user.id, email: user.email }, //Payload
+    { id: user.id, email: user.email }, //Payload (role always resolved from DB)
     process.env.JWT_SECRET, // Secret
-    { expiresIn: process.env.JWT_EXPIRES_IN || "30d" } // Extended session expiration (30 days)
+    { algorithm: "HS256", expiresIn: process.env.JWT_EXPIRES_IN || "7d" }
   );
 };
 
 const crypto = require("crypto");
+
+const safeCompareOtp = (expected, provided) => {
+  const a = Buffer.from(String(expected || ""), "utf8");
+  const b = Buffer.from(String(provided || "").trim(), "utf8");
+  if (a.length !== b.length || a.length === 0) return false;
+  return crypto.timingSafeEqual(a, b);
+};
+const MAX_OTP_ATTEMPTS = 5;
 
 // In-memory OTP storage for login (keyed by type:identifier)
 const loginOtpStorage = new Map();
@@ -224,10 +251,9 @@ const sendLoginOTP = async (req, res) => {
     loginOtpStorage.set(storageKey, {
       otp,
       userId: user.id,
+      attempts: 0,
       expiresAt: Date.now() + 5 * 60 * 1000, // 5 minutes
     });
-
-    console.log(`🔑 [Login OTP] Generated OTP ${otp} for key ${storageKey} (User: ${user.email}, Phone: ${user.phone})`);
 
     // Always attempt email notification if user has email
     if (user.email) {
@@ -237,7 +263,6 @@ const sendLoginOTP = async (req, res) => {
           firstName: user.first_name,
           otp,
         });
-        console.log(`✅ [Login OTP] Email sent successfully to ${user.email}`);
       } catch (mailErr) {
         console.warn(`⚠️ [Login OTP] Could not send email:`, mailErr.message);
       }
@@ -276,7 +301,12 @@ const verifyLoginOTP = async (req, res) => {
       return res.status(400).json({ message: "OTP has expired. Please request a new code." });
     }
 
-    if (storedData.otp !== otp.trim()) {
+    if (!safeCompareOtp(storedData.otp, otp)) {
+      storedData.attempts = (storedData.attempts || 0) + 1;
+      if (storedData.attempts >= MAX_OTP_ATTEMPTS) {
+        loginOtpStorage.delete(storageKey);
+        return res.status(429).json({ message: "Too many invalid OTP attempts. Please request a new code." });
+      }
       return res.status(400).json({ message: "Invalid OTP. Please check the code and try again." });
     }
 
@@ -305,6 +335,12 @@ const verifyLoginOTP = async (req, res) => {
     }
 
     const user = result[0];
+    if (role_id && Number(user.role_id) !== 1 && Number(user.role_id) !== Number(role_id)) {
+      return res.status(403).json({ message: "This account is not authorized for this portal." });
+    }
+    if (!isUserActiveFlag(user.is_active)) {
+      return res.status(403).json({ message: "Your account has been suspended. Please contact support." });
+    }
     user.is_profile_completed = UserModel.computeIsProfileCompleted(user) ? 1 : 0;
     const token = generateToken(user);
 
@@ -400,14 +436,12 @@ const sendApplyEmailOTP = async (req, res) => {
     const otp = crypto.randomInt(100000, 999999).toString();
     applyEmailOtpStorage.set(cleanEmail, {
       otp,
+      attempts: 0,
       expiresAt: Date.now() + 5 * 60 * 1000,
     });
 
-    console.log(`🔑 [Apply Email OTP] Generated OTP ${otp} for ${cleanEmail}`);
-
     try {
       await sendApplyOtpEmail({ email: cleanEmail, otp, firstName });
-      console.log(`✅ [Apply Email OTP] Email sent successfully to ${cleanEmail}`);
     } catch (mailErr) {
       console.warn(`⚠️ [Apply Email OTP] Could not send email:`, mailErr.message);
     }
@@ -443,7 +477,12 @@ const verifyApplyEmailOTP = async (req, res) => {
       return res.status(400).json({ message: "OTP has expired. Please request a new code." });
     }
 
-    if (storedData.otp !== cleanOtp) {
+    if (!safeCompareOtp(storedData.otp, cleanOtp)) {
+      storedData.attempts = (storedData.attempts || 0) + 1;
+      if (storedData.attempts >= MAX_OTP_ATTEMPTS) {
+        applyEmailOtpStorage.delete(cleanEmail);
+        return res.status(429).json({ message: "Too many invalid OTP attempts. Please request a new code." });
+      }
       return res.status(400).json({ message: "Invalid OTP. Please check the code and try again." });
     }
 

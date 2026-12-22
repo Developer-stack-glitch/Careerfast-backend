@@ -128,6 +128,17 @@ const SupportTicketController = {
         });
       }
 
+      // Authorization: only Super Admin or ticket owner may view ticket details
+      const isSuperAdmin = Number(req.user?.role_id) === 1;
+      const isOwnerById = ticket.user_id && Number(ticket.user_id) === Number(req.user?.id);
+      const isOwnerByEmail = ticket.email && req.user?.email && ticket.email.toLowerCase() === req.user.email.toLowerCase();
+      if (!isSuperAdmin && !isOwnerById && !isOwnerByEmail) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. You do not have permission to view this support ticket.'
+        });
+      }
+
       return res.status(200).json({
         success: true,
         data: ticket
@@ -182,7 +193,7 @@ const SupportTicketController = {
   addMessage: async (req, res) => {
     try {
       const { id } = req.params;
-      const { text, sender = 'User', sender_name } = req.body;
+      const { text, sender_name } = req.body;
 
       if (!text || !text.trim()) {
         return res.status(400).json({
@@ -191,7 +202,27 @@ const SupportTicketController = {
         });
       }
 
-      const msgSenderName = sender_name || (sender === 'Admin' ? 'Support Admin' : 'User');
+      const ticket = await SupportTicketModel.getTicketById(id);
+      if (!ticket) {
+        return res.status(404).json({
+          success: false,
+          message: `Ticket ${id} not found.`
+        });
+      }
+
+      const isSuperAdmin = Number(req.user?.role_id) === 1;
+      const isOwnerById = ticket.user_id && Number(ticket.user_id) === Number(req.user?.id);
+      const isOwnerByEmail = ticket.email && req.user?.email && ticket.email.toLowerCase() === req.user.email.toLowerCase();
+      if (!isSuperAdmin && !isOwnerById && !isOwnerByEmail) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. You do not have permission to reply to this support ticket.'
+        });
+      }
+
+      // Derive sender role strictly from authenticated user role (prevents Admin impersonation)
+      const sender = isSuperAdmin ? 'Admin' : 'User';
+      const msgSenderName = sender_name ? String(sender_name).trim().slice(0, 100) : (isSuperAdmin ? 'Support Admin' : 'User');
 
       const message = await SupportTicketModel.addTicketMessage(id, {
         sender,

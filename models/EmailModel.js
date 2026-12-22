@@ -4,6 +4,21 @@ const path = require("path");
 const fs = require("fs");
 const pool = require("../config/dbConfig");
 
+const escapeHtml = (value) =>
+  String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const safeCompareStrings = (expected, provided) => {
+  const a = Buffer.from(String(expected || ""), "utf8");
+  const b = Buffer.from(String(provided || ""), "utf8");
+  if (a.length !== b.length || a.length === 0) return false;
+  return crypto.timingSafeEqual(a, b);
+};
+
 // Generate a 6-digit OTP
 const generateOTP = () => {
   return crypto.randomInt(100000, 999999).toString();
@@ -140,8 +155,9 @@ const sendVerificationEmail = async (email, role_id) => {
     };
 
     // Store OTP with expiration (5 minutes)
-    otpStorage.set(email, {
+    otpStorage.set(email.toLowerCase().trim(), {
       otp,
+      attempts: 0,
       expiresAt: Date.now() + 300000, // 5 minutes
     });
 
@@ -156,24 +172,23 @@ const sendVerificationEmail = async (email, role_id) => {
 const verifiedResets = new Map();
 
 const isResetAuthorized = (email, resetToken) => {
-  if (!email) return false;
+  if (!email || !resetToken) return false;
   const key = email.toLowerCase().trim();
   const data = verifiedResets.get(key);
-  if (!data) return false;
+  if (!data || !data.resetToken) return false;
   if (Date.now() > data.expiresAt) {
     verifiedResets.delete(key);
     return false;
   }
-  if (resetToken && data.resetToken && resetToken !== data.resetToken) {
-    return false;
-  }
-  return true;
+  return safeCompareStrings(data.resetToken, String(resetToken));
 };
 
 const consumeResetAuthorization = (email) => {
   if (!email) return;
   verifiedResets.delete(email.toLowerCase().trim());
 };
+
+const MAX_EMAIL_OTP_ATTEMPTS = 5;
 
 const verifyOTP = async (email, userOTP) => {
   const normEmail = (email || '').toLowerCase().trim();
@@ -189,7 +204,7 @@ const verifyOTP = async (email, userOTP) => {
     return { success: false, message: "OTP has expired. Please request a new code." };
   }
 
-  if (storedData.otp === (userOTP || '').toString().trim()) {
+  if (safeCompareStrings(storedData.otp, (userOTP || '').toString().trim())) {
     otpStorage.delete(normEmail);
     otpStorage.delete(email);
     const resetToken = crypto.randomBytes(32).toString("hex");
@@ -203,6 +218,13 @@ const verifyOTP = async (email, userOTP) => {
       console.error("Failed to update email verification status", error);
     }
     return { success: true, message: "Email verified successfully!", reset_token: resetToken };
+  }
+
+  storedData.attempts = (storedData.attempts || 0) + 1;
+  if (storedData.attempts >= MAX_EMAIL_OTP_ATTEMPTS) {
+    otpStorage.delete(normEmail);
+    otpStorage.delete(email);
+    return { success: false, message: "Too many invalid OTP attempts. Please request a new code." };
   }
 
   return { success: false, message: "Invalid OTP. Please check the code and try again." };
@@ -232,16 +254,14 @@ const VerifyEmail = async (email) => {
     // Store OTP with expiration (5 minutes)
     otpStorage.set(normEmail, {
       otp,
+      attempts: 0,
       expiresAt: Date.now() + 300000, // 5 minutes
     });
 
-    console.log(`🔑 [Work Email OTP] Generated OTP: ${otp} for ${normEmail}`);
-
     try {
       await transporter.sendMail(mailOptions);
-      console.log(`✅ [Work Email OTP] Email sent successfully to ${normEmail}`);
     } catch (mailErr) {
-      console.warn("Notice: SMTP could not deliver email, dev_otp logged:", otp, mailErr.message);
+      console.warn("Notice: SMTP could not deliver work email OTP:", mailErr.message);
     }
 
     return { 
@@ -384,7 +404,12 @@ const sendApplicationStatusEmail = async (candidateEmail, candidateName, jobTitl
 // Send competition registration notification to admin
 const sendCompetitionRegistrationEmail = async (registrationData) => {
   try {
-    const { fullName, email, phoneNumber, skillLevel, competitionTitle, competitionOrganizer } = registrationData;
+    const fullName = escapeHtml(registrationData.fullName);
+    const email = escapeHtml(registrationData.email);
+    const phoneNumber = escapeHtml(registrationData.phoneNumber);
+    const skillLevel = escapeHtml(registrationData.skillLevel);
+    const competitionTitle = escapeHtml(registrationData.competitionTitle);
+    const competitionOrganizer = escapeHtml(registrationData.competitionOrganizer);
 
     const subject = `New Competition Registration - ${competitionTitle}`;
     const htmlContent = `
@@ -483,7 +508,13 @@ const sendCompetitionRegistrationEmail = async (registrationData) => {
 // Send mentor query notification to admin
 const sendMentorQueryEmail = async (queryData) => {
   try {
-    const { userName, userEmail, phoneNumber, message, mentorName, mentorTitle, mentorCompany } = queryData;
+    const userName = escapeHtml(queryData.userName);
+    const userEmail = escapeHtml(queryData.userEmail);
+    const phoneNumber = escapeHtml(queryData.phoneNumber);
+    const message = escapeHtml(queryData.message);
+    const mentorName = escapeHtml(queryData.mentorName);
+    const mentorTitle = escapeHtml(queryData.mentorTitle);
+    const mentorCompany = escapeHtml(queryData.mentorCompany);
 
     const subject = `New Mentor Query - ${mentorName}`;
     const htmlContent = `
@@ -2059,16 +2090,6 @@ const sendJobNviteEmail = async ({
     console.error(`[EmailModel] Error sending Job Nvite email to ${candidateEmail}:`, error);
     return { success: false, error: error.message };
   }
-};
-
-const escapeHtml = (value) => {
-  if (value === null || value === undefined) return "";
-  return String(value)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 };
 
 const getCareerFastLogo = () => {

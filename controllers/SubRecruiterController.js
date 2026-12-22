@@ -4,9 +4,9 @@ const SubRecruiterController = {
   // GET /api/recruiter/team
   getTeam: async (req, res) => {
     try {
-      const recruiterId = req.user?.id || req.query.recruiter_id;
+      const recruiterId = req.user?.id;
       if (!recruiterId) {
-        return res.status(400).json({ success: false, message: "Recruiter ID is required." });
+        return res.status(401).json({ success: false, message: "Authentication required." });
       }
 
       const data = await SubRecruiterModel.getTeamByMainRecruiterId(recruiterId);
@@ -20,9 +20,9 @@ const SubRecruiterController = {
   // POST /api/recruiter/team
   createSubRecruiter: async (req, res) => {
     try {
-      const mainRecruiterId = req.user?.id || req.body.main_recruiter_id;
+      const mainRecruiterId = req.user?.id;
       if (!mainRecruiterId) {
-        return res.status(400).json({ success: false, message: "Main recruiter ID is required." });
+        return res.status(401).json({ success: false, message: "Authentication required." });
       }
 
       const result = await SubRecruiterModel.createSubRecruiter(mainRecruiterId, req.body);
@@ -41,7 +41,7 @@ const SubRecruiterController = {
   updatePermissions: async (req, res) => {
     try {
       const subRecruiterRecordId = req.params.id;
-      const mainRecruiterId = req.user?.role_id === 1 ? null : req.user?.id; // Admin can update any
+      const mainRecruiterId = Number(req.user?.role_id) === 1 ? null : req.user?.id; // Admin can update any
 
       const affected = await SubRecruiterModel.updatePermissions(subRecruiterRecordId, mainRecruiterId, req.body);
       if (affected === 0) {
@@ -67,7 +67,7 @@ const SubRecruiterController = {
         return res.status(400).json({ success: false, message: "Valid status ('active' or 'suspended') is required." });
       }
 
-      const isSuperAdmin = Number(req.user?.role_id) === 1 || req.user?.role_name === 'SUPER-ADMIN' || req.user?.role_name === 'SUPERADMIN';
+      const isSuperAdmin = Number(req.user?.role_id) === 1;
       const mainRecruiterId = isSuperAdmin ? null : req.user?.id;
       await SubRecruiterModel.toggleStatus(subRecruiterRecordId, mainRecruiterId, status);
 
@@ -85,7 +85,7 @@ const SubRecruiterController = {
   deleteSubRecruiter: async (req, res) => {
     try {
       const subRecruiterRecordId = req.params.id;
-      const isSuperAdmin = Number(req.user?.role_id) === 1 || req.user?.role_name === 'SUPER-ADMIN' || req.user?.role_name === 'SUPERADMIN';
+      const isSuperAdmin = Number(req.user?.role_id) === 1;
       const mainRecruiterId = isSuperAdmin ? null : req.user?.id;
 
       await SubRecruiterModel.deleteSubRecruiter(subRecruiterRecordId, mainRecruiterId);

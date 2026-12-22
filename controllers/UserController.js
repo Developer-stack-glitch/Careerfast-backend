@@ -61,6 +61,14 @@ const createUser = async (request, response) => {
     });
   }
 
+  // Security: enforce minimum password length
+  if (String(password).length < 8) {
+    return response.status(400).json({
+      success: false,
+      message: "Password must be at least 8 characters long.",
+    });
+  }
+
   // Security: Restrict public registration strictly to Candidate (2) or Recruiter (3)
   if (Number(role_id) === 1) {
     return response.status(403).json({
@@ -229,6 +237,12 @@ const forgotPassword = async (request, response) => {
     });
   }
 
+  if (String(targetPassword).length < 8) {
+    return response.status(400).json({
+      message: "New password must be at least 8 characters long.",
+    });
+  }
+
   // Security Check: Verify user is either authenticated with matching email,
   // or has recently verified OTP for this email.
   const isAuthenticatedUser = request.user && request.user.email && request.user.email.toLowerCase() === email.toLowerCase();
@@ -285,9 +299,11 @@ const insertProfile = async (request, response) => {
 
   console.log("Received profile data:", request.body);
 
-  const effectiveUserId = (request.user?.role_id !== 1 && request.user?.id) 
-    ? request.user.id 
-    : (user_id || request.user?.id);
+  const isSuperAdmin = Number(request.user?.role_id) === 1;
+  const effectiveUserId = (isSuperAdmin && user_id) ? user_id : request.user?.id;
+  if (!effectiveUserId) {
+    return response.status(401).json({ message: "Authentication required" });
+  }
 
   const missingFields = [];
   if (!profile_image) missingFields.push("profile_image");
@@ -367,9 +383,10 @@ const getHrProfile = async (request, response) => {
 };
 
 const insertHrProfile = async (request, response) => {
-  const user_id = request.body?.user_id || request.user?.id;
+  const isSuperAdmin = Number(request.user?.role_id) === 1;
+  const user_id = (isSuperAdmin && request.body?.user_id) ? request.body.user_id : request.user?.id;
   if (!user_id) {
-    return response.status(400).json({ message: "Bad Request: Missing user_id" });
+    return response.status(401).json({ message: "Authentication required" });
   }
 
   const {
@@ -448,7 +465,14 @@ const insertHrProfile = async (request, response) => {
 
 const updateSocialLinks = async (request, response) => {
   try {
-    const result = await userModel.updateSocialLinks(request.body);
+    const isSuperAdmin = Number(request.user?.role_id) === 1;
+    const payload = { ...request.body };
+    if (!isSuperAdmin) {
+      payload.user_id = request.user.id;
+    } else if (!payload.user_id) {
+      payload.user_id = request.user.id;
+    }
+    const result = await userModel.updateSocialLinks(payload);
     response.status(200).json({
       message: "Social links updated successfully!",
       data: result,
@@ -628,6 +652,26 @@ const getUserJobPostStatus = async (request, response) => {
   const { applied_job_id } = request.query;
 
   try {
+    // Authorization: only applicant, job owner recruiter, or super admin
+    const isSuperAdmin = Number(request.user?.role_id) === 1;
+    if (!isSuperAdmin) {
+      const [appRows] = await pool.query(
+        `SELECT aj.userId AS candidate_id, jp.user_id AS recruiter_id
+         FROM applied_jobs aj
+         LEFT JOIN job_post jp ON aj.postId = jp.id
+         WHERE aj.id = ? LIMIT 1`,
+        [applied_job_id]
+      );
+      if (appRows.length === 0) {
+        return response.status(404).send({ message: "Application not found" });
+      }
+      const isApplicant = Number(appRows[0].candidate_id) === Number(request.user?.id);
+      const isRecruiter = Number(appRows[0].recruiter_id) === Number(request.user?.id);
+      if (!isApplicant && !isRecruiter) {
+        return response.status(403).send({ message: "Access denied." });
+      }
+    }
+
     const result = await userModel.getUserJobPostStatus(applied_job_id);
     return response
       .status(200)
@@ -688,6 +732,9 @@ const updateEducation = async (request, response) => {
   const cgpa = request.body.cgpa;
   const roll_number = request.body.roll_number;
   const lateral_entry = request.body.lateral_entry ? 1 : 0;
+  const is_pursuing = request.body.is_pursuing ? 1 : 0;
+  const end_month = request.body.end_month || null;
+  const school_medium = request.body.school_medium || null;
 
   try {
     const result = await userModel.updateEducation(
@@ -703,7 +750,10 @@ const updateEducation = async (request, response) => {
       roll_number,
       lateral_entry,
       user_id,
-      id
+      id,
+      is_pursuing,
+      end_month,
+      school_medium
     );
     response.status(200).send({
       message: "Updated successfully",
@@ -720,6 +770,16 @@ const updateEducation = async (request, response) => {
 const deleteEducation = async (request, response) => {
   const { id } = request.query;
   try {
+    const isSuperAdmin = Number(request.user?.role_id) === 1;
+    if (!isSuperAdmin) {
+      const [rows] = await pool.query(`SELECT user_id FROM user_education WHERE id = ? LIMIT 1`, [id]);
+      if (rows.length === 0) {
+        return response.status(404).send({ message: "Education record not found" });
+      }
+      if (Number(rows[0].user_id) !== Number(request.user?.id)) {
+        return response.status(403).send({ message: "Access denied. You can only delete your own education records." });
+      }
+    }
     const result = await userModel.deleteEducation(id);
     response.status(200).send({
       message: "Education has been deleted",
@@ -734,7 +794,7 @@ const deleteEducation = async (request, response) => {
 };
 
 const insertEducation = async (request, response) => {
-  const user_id = request.body.user_id;
+  const user_id = (request.user?.role_id !== 1 && request.user?.id) ? request.user.id : request.body.user_id;
   const qualification = request.body.qualification || request.body.education_level;
   const course = request.body.course || request.body.degree_name || request.body.degree;
   const specialization = request.body.specialization || "";
@@ -746,6 +806,9 @@ const insertEducation = async (request, response) => {
   const cgpa = request.body.cgpa;
   const roll_number = request.body.roll_number;
   const lateral_entry = request.body.lateral_entry ? 1 : 0;
+  const is_pursuing = request.body.is_pursuing ? 1 : 0;
+  const end_month = request.body.end_month || null;
+  const school_medium = request.body.school_medium || null;
 
   try {
     const result = await userModel.insertEducation(
@@ -760,7 +823,10 @@ const insertEducation = async (request, response) => {
       percentage,
       cgpa,
       roll_number,
-      lateral_entry
+      lateral_entry,
+      is_pursuing,
+      end_month,
+      school_medium
     );
     response.status(201).send({
       message: "Education inserted successfully",
@@ -776,8 +842,14 @@ const insertEducation = async (request, response) => {
 
 const getUserProfile = async (request, response) => {
   const { user_id } = request.query;
+  const requesterRole = Number(request.user?.role_id);
+  const isPrivileged = requesterRole === 1 || requesterRole === 3;
+  const effectiveUserId = user_id || request.user?.id;
+  if (!isPrivileged && Number(effectiveUserId) !== Number(request.user?.id)) {
+    return response.status(403).send({ message: "Access denied. You can only view your own profile." });
+  }
   try {
-    const result = await userModel.getUserProfile(user_id);
+    const result = await userModel.getUserProfile(effectiveUserId);
     response.status(200).send({
       message: "User profile fetched successfully",
       data: result,
@@ -792,9 +864,11 @@ const getUserProfile = async (request, response) => {
 
 const isProfileUpdated = async (request, response) => {
   const { email, user_id } = request.query;
-  const effectiveUserId = user_id || request.user?.id || null;
+  const isSuperAdmin = Number(request.user?.role_id) === 1;
+  const effectiveUserId = isSuperAdmin && user_id ? user_id : request.user?.id;
+  const effectiveEmail = isSuperAdmin ? email : request.user?.email;
   try {
-    const result = await userModel.isProfileUpdated(email, effectiveUserId);
+    const result = await userModel.isProfileUpdated(effectiveEmail, effectiveUserId);
     response.status(200).send({
       message: "Data fetched successfully",
       data: result,
@@ -814,7 +888,17 @@ const updateProfileImage = async (request, response) => {
   let profile_image = request.body?.profile_image;
 
   if (request.file) {
+    const allowedImgMimes = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"]);
+    if (!allowedImgMimes.has(request.file.mimetype)) {
+      return response.status(400).json({ message: "Invalid image format. Only JPEG, PNG, WebP, and GIF are allowed." });
+    }
     profile_image = `data:${request.file.mimetype};base64,${request.file.buffer.toString("base64")}`;
+  } else if (typeof profile_image === "string" && profile_image.startsWith("data:")) {
+    const match = profile_image.match(/^data:([a-zA-Z0-9.+\/-]+);base64,/);
+    const allowedImgMimes = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"]);
+    if (!match || !allowedImgMimes.has(match[1].toLowerCase())) {
+      return response.status(400).json({ message: "Invalid image format. Only JPEG, PNG, WebP, and GIF are allowed." });
+    }
   }
 
   if (!user_id || !profile_image) {
@@ -972,19 +1056,24 @@ const getProfileImage = async (request, response) => {
     }
 
     const imgData = rows[0].profile_image.trim();
+    const allowedImgMimes = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"]);
     if (imgData.startsWith("data:")) {
-      const matches = imgData.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
+      const matches = imgData.match(/^data:([A-Za-z0-9.+\/-]+);base64,(.+)$/);
       if (matches && matches.length === 3) {
-        const mimeType = matches[1];
+        const mimeType = matches[1].toLowerCase();
+        if (!allowedImgMimes.has(mimeType)) {
+          return response.status(400).send("Unsupported image format");
+        }
         const buffer = Buffer.from(matches[2], "base64");
         response.set({
           "Content-Type": mimeType,
           "Content-Length": buffer.length,
+          "X-Content-Type-Options": "nosniff",
           "Cache-Control": "public, max-age=86400, immutable",
         });
         return response.send(buffer);
       }
-    } else if (imgData.startsWith("http://") || imgData.startsWith("https://") || imgData.startsWith("/")) {
+    } else if (/^https?:\/\//i.test(imgData) || (imgData.startsWith("/") && !imgData.startsWith("//"))) {
       return response.redirect(imgData);
     }
 
@@ -993,6 +1082,7 @@ const getProfileImage = async (request, response) => {
       response.set({
         "Content-Type": "image/jpeg",
         "Content-Length": buffer.length,
+        "X-Content-Type-Options": "nosniff",
         "Cache-Control": "public, max-age=86400, immutable",
       });
       return response.send(buffer);
@@ -1034,20 +1124,30 @@ const getResume = async (request, response) => {
       .trim()
       .replace(/[^a-zA-Z0-9_\-]/g, "_");
 
+    const allowedResumeMimes = new Set([
+      "application/pdf",
+      "application/msword",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ]);
     if (resumeData.startsWith("data:")) {
-      const matches = resumeData.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
+      const matches = resumeData.match(/^data:([A-Za-z0-9.+\/-]+);base64,(.+)$/);
       if (matches && matches.length === 3) {
-        const mimeType = matches[1] || "application/pdf";
+        const mimeType = (matches[1] || "application/pdf").toLowerCase();
+        if (!allowedResumeMimes.has(mimeType)) {
+          return response.status(400).send("Unsupported resume format");
+        }
         const buffer = Buffer.from(matches[2], "base64");
+        const isPdf = mimeType === "application/pdf";
         response.set({
           "Content-Type": mimeType,
           "Content-Length": buffer.length,
-          "Content-Disposition": `inline; filename="${candidateName}_Resume.pdf"`,
-          "Cache-Control": "public, max-age=86400, immutable",
+          "Content-Disposition": `${isPdf ? "inline" : "attachment"}; filename="${candidateName}_Resume${isPdf ? ".pdf" : ".docx"}"`,
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "private, max-age=3600",
         });
         return response.send(buffer);
       }
-    } else if (resumeData.startsWith("http://") || resumeData.startsWith("https://") || resumeData.startsWith("/")) {
+    } else if (/^https?:\/\//i.test(resumeData) || (resumeData.startsWith("/") && !resumeData.startsWith("//"))) {
       return response.redirect(resumeData);
     }
 
@@ -1057,7 +1157,8 @@ const getResume = async (request, response) => {
         "Content-Type": "application/pdf",
         "Content-Length": buffer.length,
         "Content-Disposition": `inline; filename="${candidateName}_Resume.pdf"`,
-        "Cache-Control": "public, max-age=86400, immutable",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, max-age=3600",
       });
       return response.send(buffer);
     } catch {

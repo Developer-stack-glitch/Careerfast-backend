@@ -4,10 +4,11 @@ const WorkshopRegistrationController = {
     // ✅ Register for a workshop
     registerForWorkshop: async (req, res) => {
         try {
-            const { userId, workshopId, userDetails } = req.body;
+            const userId = req.user?.id;
+            const { workshopId, userDetails } = req.body;
 
             if (!userId || !workshopId || !userDetails) {
-                return res.status(400).json({
+                return res.status(userId ? 400 : 401).json({
                     success: false,
                     message: "User ID, Workshop ID, and User Details are required",
                 });
@@ -36,6 +37,12 @@ const WorkshopRegistrationController = {
     getUserRegisteredWorkshops: async (req, res) => {
         try {
             const { userId } = req.params;
+            if (Number(req.user?.role_id) !== 1 && Number(req.user?.id) !== Number(userId)) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Access denied. You can only view your own registrations.",
+                });
+            }
             const data = await WorkshopRegistrationModel.getUserRegisteredWorkshops(userId);
             res.status(200).json({ success: true, data });
         } catch (error) {
@@ -50,8 +57,9 @@ const WorkshopRegistrationController = {
     checkIsRegisteredWorkshop: async (req, res) => {
         try {
             const { userId, workshopId } = req.query;
+            const effectiveUserId = Number(req.user?.role_id) === 1 && userId ? userId : req.user?.id;
 
-            if (!userId || !workshopId) {
+            if (!effectiveUserId || !workshopId) {
                 return res.status(400).json({
                     success: false,
                     message: "User ID and Workshop ID are required",
@@ -59,7 +67,7 @@ const WorkshopRegistrationController = {
             }
 
             const isRegistered = await WorkshopRegistrationModel.checkIsRegisteredWorkshop(
-                userId,
+                effectiveUserId,
                 workshopId
             );
 

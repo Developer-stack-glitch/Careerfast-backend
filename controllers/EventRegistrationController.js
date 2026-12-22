@@ -3,10 +3,11 @@ const EventRegistrationModel = require("../models/EventRegistrationModel");
 const EventRegistrationController = {
     registerForEvent: async (req, res) => {
         try {
-            const { userId, eventId, userDetails } = req.body;
+            const userId = req.user?.id;
+            const { eventId, userDetails } = req.body;
 
             if (!userId || !eventId || !userDetails) {
-                return res.status(400).json({
+                return res.status(userId ? 400 : 401).json({
                     success: false,
                     message: "User ID, Event ID, and User Details are required",
                 });
@@ -34,6 +35,12 @@ const EventRegistrationController = {
     getUserRegistrations: async (req, res) => {
         try {
             const { userId } = req.params;
+            if (Number(req.user?.role_id) !== 1 && Number(req.user?.id) !== Number(userId)) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Access denied. You can only view your own registrations.",
+                });
+            }
             const data = await EventRegistrationModel.getUserRegistrations(userId);
             res.status(200).json({ success: true, data });
         } catch (error) {
@@ -47,15 +54,16 @@ const EventRegistrationController = {
     checkIsRegistered: async (req, res) => {
         try {
             const { userId, eventId } = req.query;
+            const effectiveUserId = Number(req.user?.role_id) === 1 && userId ? userId : req.user?.id;
 
-            if (!userId || !eventId) {
+            if (!effectiveUserId || !eventId) {
                 return res
                     .status(400)
                     .json({ success: false, message: "User ID and Event ID are required" });
             }
 
             const isRegistered = await EventRegistrationModel.checkIsRegistered(
-                userId,
+                effectiveUserId,
                 eventId
             );
 

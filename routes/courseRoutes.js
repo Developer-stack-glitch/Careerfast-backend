@@ -4,44 +4,19 @@ const { verifyToken, verifyRecruiterOrAdmin } = require("../Validation/Validatio
 
 const router = express.Router();
 
-// Permissive course auth middleware: verifies recruiter or admin if token is present
-const verifyCourseAccess = (req, res, next) => {
-    let token = null;
-    const authHeader = req.headers["authorization"];
-    if (authHeader && authHeader.startsWith("Bearer ")) {
-        token = authHeader.split(" ")[1];
-    } else if (authHeader) {
-        token = authHeader;
-    } else if (req.headers["x-access-token"]) {
-        token = req.headers["x-access-token"];
-    } else if (req.headers.cookie) {
-        const match = req.headers.cookie.match(/(?:^|;\s*)AccessToken=([^;]*)/);
-        if (match) token = decodeURIComponent(match[1]);
-    }
+// POST new course (strictly requires authenticated recruiter or admin)
+router.post("/", verifyToken, verifyRecruiterOrAdmin, addCourse);
 
-    if (token) {
-        return verifyToken(req, res, () => {
-            return verifyRecruiterOrAdmin(req, res, next);
-        });
-    }
-
-    // If no token is provided, proceed to allow seamless dashboard authoring
-    next();
-};
-
-// POST new course
-router.post("/", verifyCourseAccess, addCourse);
-
-// GET all courses
+// GET all courses (public)
 router.get("/", getCourses);
 
-// GET single course by slug
+// GET single course by slug (public)
 router.get("/:slug", getCourseBySlug);
 
-// PUT update course
-router.put("/:id", verifyCourseAccess, updateCourse);
+// PUT update course (strictly requires authenticated recruiter or admin)
+router.put("/:id", verifyToken, verifyRecruiterOrAdmin, updateCourse);
 
-// DELETE course
-router.delete("/:id", verifyCourseAccess, deleteCourse);
+// DELETE course (strictly requires authenticated recruiter or admin)
+router.delete("/:id", verifyToken, verifyRecruiterOrAdmin, deleteCourse);
 
 module.exports = router;

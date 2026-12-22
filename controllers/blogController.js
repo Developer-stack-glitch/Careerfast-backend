@@ -22,9 +22,15 @@ const stripHtml = (html = "") =>
         .replace(/&nbsp;/g, " ")
         .trim();
 
+const ALLOWED_BLOG_IMAGE_MIMES = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"]);
+
 const validateBase64ImageSize = (blogImage) => {
     if (!blogImage || typeof blogImage !== "string") return true;
     if (!blogImage.startsWith("data:")) return true;
+    const match = blogImage.match(/^data:([a-zA-Z0-9.+\/-]+);base64,/);
+    if (!match || !ALLOWED_BLOG_IMAGE_MIMES.has(match[1].toLowerCase())) {
+        return false;
+    }
     const base64Length = blogImage.length * (3 / 4);
     const maxSize = 5 * 1024 * 1024; // 5MB
     return base64Length <= maxSize;
@@ -182,16 +188,20 @@ exports.getBlogImage = async (req, res) => {
         }
         const img = rows[0].blogImage;
         if (img.startsWith("data:")) {
-            const matches = img.match(/^data:([a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+);base64,(.*)$/);
+            const matches = img.match(/^data:([a-zA-Z0-9.+\/-]+);base64,(.*)$/);
             if (matches && matches.length === 3) {
-                const contentType = matches[1];
+                const contentType = matches[1].toLowerCase();
+                if (!ALLOWED_BLOG_IMAGE_MIMES.has(contentType)) {
+                    return res.status(400).send("Unsupported image type");
+                }
                 const buffer = Buffer.from(matches[2], 'base64');
                 res.setHeader('Content-Type', contentType);
+                res.setHeader('X-Content-Type-Options', 'nosniff');
                 res.setHeader('Cache-Control', 'public, max-age=86400'); // 1 day cache
                 return res.send(buffer);
             }
         }
-        if (img.startsWith("http") || img.startsWith("/")) {
+        if (/^https?:\/\//i.test(img) || (img.startsWith("/") && !img.startsWith("//"))) {
             return res.redirect(img);
         }
         return res.status(400).send("Invalid image format");

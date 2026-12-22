@@ -6,7 +6,8 @@ const UserModel = require("../models/UserModel");
 const { sendBulkCandidateWelcomeEmail, verifyEmailTransport } = require("../models/EmailModel");
 const { parseCandidateFile } = require("../utils/candidateFileParser");
 
-const DEFAULT_CANDIDATE_PASSWORD = "CareerFast@2026";
+const generateTempCandidatePassword = () =>
+  crypto.randomBytes(12).toString("base64url");
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const EMAIL_JOB_TTL_MS = 60 * 60 * 1000;
 const emailJobs = new Map();
@@ -317,8 +318,7 @@ const BulkCandidateUploadController = {
         });
       }
 
-      // Hash default password once for new candidates
-      const defaultPasswordHash = await bcrypt.hash(DEFAULT_CANDIDATE_PASSWORD, 10);
+      // Per-candidate random temporary password hash computed inside insertion loop
 
       // Fetch existing candidates to build fast index
       const [existingUsers] = await pool.query(
@@ -544,6 +544,9 @@ const BulkCandidateUploadController = {
             const userType =
               c.experince_type === "Experience" ? "Experienced" : "Fresher";
 
+            const tempPassword = generateTempCandidatePassword();
+            const tempPasswordHash = await bcrypt.hash(tempPassword, 10);
+
             const [insertRes] = await pool.query(
               `INSERT INTO users (
                 role_id, first_name, last_name, phone_code, phone, email,
@@ -560,7 +563,7 @@ const BulkCandidateUploadController = {
                 phoneCode,
                 phone,
                 email,
-                defaultPasswordHash,
+                tempPasswordHash,
                 c.headline || "",
                 c.headline || "",
                 skillsJson,
@@ -631,7 +634,7 @@ const BulkCandidateUploadController = {
               email,
               firstName,
               lastName,
-              password: DEFAULT_CANDIDATE_PASSWORD,
+              password: tempPassword,
               profileCompletion: newRow ? Number(newRow.profile_completion) : null,
               isUpdate: false,
               mode: "new",

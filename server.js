@@ -7,32 +7,75 @@ require("dotenv").config();
 const Routes = require("./routes/Routes");
 const pool = require("./config/dbConfig"); // your MySQL connection pool
 const ensureDatabaseIndexes = require("./config/ensureIndexes");
+const { apiLimiter } = require("./middlewares/rateLimiter");
+
+if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
+  console.warn(
+    "⚠️ SECURITY WARNING: JWT_SECRET is missing or shorter than 32 characters. Please configure a strong random secret in .env."
+  );
+}
 
 const app = express();
+app.disable("x-powered-by");
+app.set("trust proxy", 1);
 
 // =======================
-// 🔧 Middleware Setup
+// 🛡️ Security Headers Middleware
 // =======================
-app.use(express.json({ limit: "200mb" }));
-app.use(express.urlencoded({ extended: true }));
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("X-XSS-Protection", "0");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  if (process.env.NODE_ENV === "production") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  next();
+});
+
+// =======================
+// 🔧 CORS Allowlist & Body Parsing
+// =======================
+const defaultAllowedOrigins = [
+  "https://careerfast.in",
+  "https://www.careerfast.in",
+  "https://hr.careerfast.in",
+  "http://localhost:3000",
+  "http://localhost:3001",
+  "http://localhost:3002",
+  "http://localhost:3003",
+  "http://127.0.0.1:3000",
+  "http://127.0.0.1:3001",
+];
+const envAllowedOrigins = (process.env.CORS_ORIGINS || "")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+const allowedOrigins = new Set([...defaultAllowedOrigins, ...envAllowedOrigins]);
 
 app.use(
   cors({
-    origin: "*",
+    origin: (origin, callback) => {
+      // Allow same-origin / server-to-server / curl requests with no Origin header
+      if (!origin) return callback(null, true);
+      if (allowedOrigins.has(origin)) return callback(null, true);
+      return callback(new Error("CORS policy: Origin not allowed"), false);
+    },
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"],
+    allowedHeaders: ["Content-Type", "Authorization", "x-access-token"],
     credentials: true,
+    maxAge: 86400,
   })
 );
 
+app.use(express.json({ limit: "20mb" }));
+app.use(express.urlencoded({ extended: true, limit: "20mb" }));
 
-// Request Logger
-/* app.use((req, res, next) => {
-  console.log(`[${new Date().toISOString()}] ${req.method} ${req.url}`);
-  next();
-}); */
-
-
+// Apply global API rate limiting
+app.use("/api", apiLimiter);
+app.use("/auth", apiLimiter);
 
 // =======================
 // 📁 Ensure Upload Directory Exists
@@ -44,9 +87,23 @@ if (!fs.existsSync(uploadDir)) {
 }
 
 // =======================
-// 🌐 Serve Uploaded Files Publicly
+// 🌐 Serve Uploaded Files Safely
 // =======================
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+const safeInlineImageExts = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif", ".ico"]);
+app.use(
+  "/uploads",
+  express.static(path.join(__dirname, "uploads"), {
+    dotfiles: "deny",
+    index: false,
+    setHeaders: (res, filePath) => {
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      const ext = path.extname(filePath).toLowerCase();
+      if (!safeInlineImageExts.has(ext)) {
+        res.setHeader("Content-Disposition", "attachment");
+      }
+    },
+  })
+);
 
 // =======================
 //  API Routes
@@ -63,10 +120,8 @@ app.get("/", (req, res) => {
 });
 
 app.get("/ping", (req, res) => {
-  console.log("Ping received");
   res.status(200).send("pong");
 });
-
 
 // =======================
 // ❌ 404 Handler
@@ -75,6 +130,28 @@ app.use((req, res) => {
   res.status(404).json({ message: "404 Not Found - Invalid route" });
 });
 
+// =======================
+// 🛡️ Global Error Handler
+// =======================
+app.use((err, req, res, next) => {
+  if (err && err.message && err.message.startsWith("CORS policy")) {
+    return res.status(403).json({ success: false, message: "Origin not allowed by CORS policy." });
+  }
+  if (err && err.type === "entity.too.large") {
+    return res.status(413).json({ success: false, message: "Request payload too large." });
+  }
+  if (err && err.code === "LIMIT_FILE_SIZE") {
+    return res.status(413).json({ success: false, message: "Uploaded file exceeds the allowed size limit." });
+  }
+  if (err && /Invalid file type/i.test(err.message || "")) {
+    return res.status(400).json({ success: false, message: err.message });
+  }
+  console.error("Unhandled Express error:", err?.message || err);
+  return res.status(err?.status || 500).json({
+    success: false,
+    message: process.env.NODE_ENV === "production" ? "Internal server error" : (err?.message || "Internal server error"),
+  });
+});
 
 // =======================
 // 🚀 Start Server & Error Shields
@@ -87,7 +164,7 @@ process.on("uncaughtException", (error) => {
   console.error("⚠️ Uncaught Exception:", error);
 });
 
-const PORT = 3006;
+const PORT = process.env.PORT || 3006;
 
 (async () => {
   try {

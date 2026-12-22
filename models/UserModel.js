@@ -1048,13 +1048,11 @@ const UserModel = {
       }
 
       const hashedPassword = await hashPassword(password);
-      console.log(hashedPassword);
 
       const [result] = await pool.query(
         `UPDATE users SET password = ? WHERE email = ?`,
         [hashedPassword, email]
       );
-      console.log(result);
 
       return result.affectedRows;
     } catch (error) {
@@ -1467,7 +1465,17 @@ const UserModel = {
             : undefined,
           col: "preferred_locations",
         },
-        { key: data.willing_to_relocate, col: "willing_to_relocate" },
+        { key: data.willing_to_relocate !== undefined ? data.willing_to_relocate : data.relocation, col: "willing_to_relocate" },
+        { key: data.highest_education, col: "highest_education" },
+        {
+          key: data.whatsapp_updates !== undefined && data.whatsapp_updates !== null
+            ? (Number(data.whatsapp_updates) === 1 || data.whatsapp_updates === true ? 1 : 0)
+            : undefined,
+          col: "whatsapp_updates",
+        },
+        { key: data.area, col: "area" },
+        { key: data.pincode, col: "pincode" },
+        { key: data.school_medium, col: "school_medium" },
         {
           key: data.is_profile_completed !== undefined && data.is_profile_completed !== null
             ? (Number(data.is_profile_completed) === 1 || data.is_profile_completed === true ? 1 : 0)
@@ -1475,6 +1483,19 @@ const UserModel = {
           col: "is_profile_completed",
         },
       ];
+
+      // Update email only if provided and not already used by another user
+      if (data.email && String(data.email).trim()) {
+        const cleanEmail = String(data.email).trim();
+        const [dup] = await pool.query(
+          `SELECT id FROM users WHERE email = ? AND id != ? LIMIT 1`,
+          [cleanEmail, uid]
+        );
+        if (dup.length === 0) {
+          updates.push(`email = ?`);
+          params.push(cleanEmail);
+        }
+      }
 
       for (const item of fieldMappings) {
         if (item.key !== undefined && item.key !== null) {
@@ -1510,7 +1531,10 @@ const UserModel = {
     roll_number,
     lateral_entry,
     user_id,
-    id
+    id,
+    is_pursuing = 0,
+    end_month = null,
+    school_medium = null
   ) => {
     try {
       const [chechId] = await pool.query(
@@ -1521,7 +1545,7 @@ const UserModel = {
         throw new Error("Invalid Id");
       }
 
-      const updateQuery = `UPDATE user_education SET qualification = ?, course = ?, specialization = ?, college = ?, start_date = ?, end_date = ?, course_type = ?, percentage = ?, cgpa = ?, roll_number = ?, lateral_entry = ? WHERE user_id = ? AND id = ?`;
+      const updateQuery = `UPDATE user_education SET qualification = ?, course = ?, specialization = ?, college = ?, start_date = ?, end_date = ?, course_type = ?, percentage = ?, cgpa = ?, roll_number = ?, lateral_entry = ?, is_pursuing = ?, end_month = ?, school_medium = ? WHERE user_id = ? AND id = ?`;
       const params = [
         qualification,
         course,
@@ -1534,6 +1558,9 @@ const UserModel = {
         cgpa,
         roll_number,
         lateral_entry,
+        is_pursuing ? 1 : 0,
+        end_month || null,
+        school_medium || null,
         user_id,
         id,
       ];
@@ -1569,7 +1596,10 @@ const UserModel = {
     percentage,
     cgpa,
     roll_number,
-    lateral_entry
+    lateral_entry,
+    is_pursuing = 0,
+    end_month = null,
+    school_medium = null
   ) => {
     try {
       const insertQuery = `INSERT INTO user_education(
@@ -1584,9 +1614,12 @@ const UserModel = {
                               percentage,
                               cgpa,
                               roll_number,
-                              lateral_entry
+                              lateral_entry,
+                              is_pursuing,
+                              end_month,
+                              school_medium
                           )
-                          VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+                          VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
       const values = [
         user_id,
         qualification,
@@ -1600,6 +1633,9 @@ const UserModel = {
         cgpa,
         roll_number,
         lateral_entry,
+        is_pursuing ? 1 : 0,
+        end_month || null,
+        school_medium || null,
       ];
       const [result] = await pool.query(insertQuery, values);
       UserModel.recalculateProfileCompletion(user_id);
@@ -1662,6 +1698,11 @@ const UserModel = {
                         u.preferred_roles,
                         u.preferred_locations,
                         u.willing_to_relocate,
+                        u.highest_education,
+                        u.whatsapp_updates,
+                        u.area,
+                        u.pincode,
+                        u.school_medium,
                         u.company_headcount,
                         u.visibility_mode,
                         u.hidden_companies,
@@ -1700,7 +1741,10 @@ const UserModel = {
                                   u.percentage,
                                   u.cgpa,
                                   u.roll_number,
-                                  u.lateral_entry
+                                  u.lateral_entry,
+                                  u.is_pursuing,
+                                  u.end_month,
+                                  u.school_medium
                               FROM
                                   user_education u
                               WHERE
@@ -1718,7 +1762,8 @@ const UserModel = {
                                     CASE WHEN u.currently_working = 1 THEN 1 ELSE 0 END AS currently_working,
                                     u.skills,
                                     u.location,
-                                    u.description
+                                    u.description,
+                                    u.industry
                                 FROM user_professional u
                                 WHERE u.is_deleted = 0 AND u.user_id = ?`;
 

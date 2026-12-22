@@ -3,13 +3,15 @@ const express = require("express");
 const router = express.Router();
 const pool = require("../config/dbConfig");
 const admin = require("../config/firebase");
+const { verifyToken } = require("../Validation/Validation");
 
-// 🔹 Save or update FCM token for a user
-router.post("/save-token", async (req, res) => {
-    const { userId, token } = req.body;
+// 🔹 Save or update FCM token for the authenticated user
+router.post("/save-token", verifyToken, async (req, res) => {
+    const { token } = req.body;
+    const userId = req.user.id;
 
-    if (!userId || !token) {
-        return res.status(400).json({ error: "Missing userId or token" });
+    if (!token || typeof token !== "string" || token.length > 4096) {
+        return res.status(400).json({ error: "Valid FCM token is required" });
     }
 
     try {
@@ -20,23 +22,20 @@ router.post("/save-token", async (req, res) => {
         );
 
         if (rows.length && rows[0].fcm_token === token) {
-            console.log("Token matches, skipping DB update.");
+            // Token matches, skip DB update
         } else {
-            // Update token
             await pool.query("UPDATE users SET fcm_token = ? WHERE id = ?", [
                 token,
                 userId,
             ]);
         }
 
-
         // ✅ Subscribe to "allUsers" topic
         await admin.messaging().subscribeToTopic(token, "allUsers");
-        console.log(`✅ User ${userId} subscribed to 'allUsers' topic`);
 
         res.json({ success: true, message: "Token saved and subscribed" });
     } catch (err) {
-        console.error("❌ Error saving token:", err);
+        console.error("❌ Error saving token:", err.message);
         res.status(500).json({ error: "Failed to save token" });
     }
 });

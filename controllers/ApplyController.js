@@ -4,12 +4,13 @@ const pool = require("../config/dbConfig.js");
 const JobsModel = require("../models/JobsModel");
 
 const applyJob = async (req, res) => {
-    const { postId, userId, answers } = req.body;
+    const { postId, answers } = req.body;
+    const userId = req.user?.id;
 
     if (!postId || !userId) {
-        return res.status(400).json({
+        return res.status(userId ? 400 : 401).json({
             success: false,
-            error: "postId and userId are required",
+            error: userId ? "postId is required" : "Authentication required",
         });
     }
 
@@ -77,7 +78,7 @@ const applyJob = async (req, res) => {
 
         // 4️⃣ Send push to recruiter if token exists
         if (recruiterToken) {
-            console.log(`🔔 Sending notification to recruiter (Token: ${recruiterToken.substring(0, 20)}...)`);
+            console.log(`🔔 Sending notification to recruiter ${recruiterId}`);
 
             const message = {
                 notification: {

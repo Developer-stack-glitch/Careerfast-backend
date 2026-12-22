@@ -19,14 +19,15 @@ const verifyJobPreviewToken = (jobId, token, authHeader) => {
     // 1. Check if token is a valid admin/recruiter JWT
     try {
       if (!process.env.JWT_SECRET) return false;
-      const decoded = jwt.verify(tokenToVerify, process.env.JWT_SECRET);
-      if (decoded && (decoded.role_id === 1 || decoded.role === 'admin' || decoded.is_admin || decoded.role_id === 2 || decoded.role_id === 3 || decoded.id)) {
+      const decoded = jwt.verify(tokenToVerify, process.env.JWT_SECRET, { algorithms: ["HS256"] });
+      if (decoded && decoded.id) {
         return true;
       }
     } catch (_) { }
 
-    // 2. Check if token is a signed preview token
+    // 2. Check if token is an HMAC-SHA256 signed preview token
     try {
+      if (!process.env.JWT_SECRET) return false;
       let decodedStr = '';
       try {
         decodedStr = Buffer.from(tokenToVerify, 'base64url').toString('utf8');
@@ -38,17 +39,14 @@ const verifyJobPreviewToken = (jobId, token, authHeader) => {
 
       if (decodedStr) {
         const parsed = JSON.parse(decodedStr);
-        if (parsed && Number(parsed.id) === Number(jobId)) {
-          const secret = "careerfast_admin_preview_token_2026";
-          let hash = 0;
-          const str = `job_${jobId}_${secret}`;
-          for (let i = 0; i < str.length; i++) {
-            const char = str.charCodeAt(i);
-            hash = ((hash << 5) - hash) + char;
-            hash |= 0;
-          }
-          const expectedHex = Math.abs(hash).toString(16);
-          if (parsed.key === expectedHex) {
+        if (parsed && Number(parsed.id) === Number(jobId) && typeof parsed.key === 'string') {
+          const expectedHex = crypto
+            .createHmac('sha256', process.env.JWT_SECRET)
+            .update(`job_preview_${jobId}`)
+            .digest('hex');
+          const a = Buffer.from(parsed.key, 'utf8');
+          const b = Buffer.from(expectedHex, 'utf8');
+          if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
             return true;
           }
         }
@@ -970,7 +968,11 @@ const handleCandidateApplicationConfirmation = async (postId, userId, formattedQ
 };
 
 const applyForJob = async (request, response) => {
-  const { postId, userId, answers } = request.body;
+  const { postId, answers } = request.body;
+  const userId = Number(request.user?.role_id) === 1 && request.body?.userId ? request.body.userId : request.user?.id;
+  if (!userId) {
+    return response.status(401).send({ message: "Authentication required" });
+  }
   const formattedQuestions = Array.isArray(answers) ? answers : [answers];
   try {
     const result = await JobsModel.applyForJob(
@@ -1008,6 +1010,23 @@ const getJobAppliedCandidates = async (request, response) => {
   const { post_id } = request.query;
 
   try {
+    if (Number(request.user?.role_id) !== 1) {
+      const [jobRows] = await pool.query(`SELECT user_id FROM job_post WHERE id = ? LIMIT 1`, [post_id]);
+      if (!jobRows.length) {
+        return response.status(404).send({ message: "Job post not found" });
+      }
+      if (Number(jobRows[0].user_id) !== Number(request.user?.id)) {
+        // Also allow parent recruiter / sub-recruiter within same team
+        const [teamCheck] = await pool.query(
+          `SELECT id FROM sub_recruiters WHERE ((main_recruiter_id = ? AND sub_recruiter_id = ?) OR (main_recruiter_id = ? AND sub_recruiter_id = ?)) AND status = 'active' LIMIT 1`,
+          [request.user.id, jobRows[0].user_id, jobRows[0].user_id, request.user.id]
+        );
+        if (!teamCheck.length) {
+          return response.status(403).send({ message: "Access denied. You do not own this job post." });
+        }
+      }
+    }
+
     const result = await JobsModel.getJobAppliedCandidates(post_id);
     return response.status(200).send({
       message: "job applied candidates fetched successfully",
@@ -1023,6 +1042,7 @@ const getJobAppliedCandidates = async (request, response) => {
 
 const getJobPostByUserId = async (request, response) => {
   const { user_id, limit, page, job_nature, search, statuses, categories, sort } = request.query;
+  const effectiveUserId = Number(request.user?.role_id) === 1 && user_id ? user_id : request.user?.id;
 
   try {
     let parsedStatuses = [];
@@ -1035,7 +1055,7 @@ const getJobPostByUserId = async (request, response) => {
       try { parsedCategories = JSON.parse(categories); } catch (e) { parsedCategories = categories; }
     }
 
-    const result = await JobsModel.getJobPostByUserId(user_id, limit, page, job_nature, search, parsedStatuses, parsedCategories, sort);
+    const result = await JobsModel.getJobPostByUserId(effectiveUserId, limit, page, job_nature, search, parsedStatuses, parsedCategories, sort);
 
     return response.status(200).send({
       message: "job post fetched successfully",
@@ -1263,7 +1283,6 @@ const getExperienceRange = async (request, response) => {
 
 const insertProjects = async (request, response) => {
   const {
-    user_id,
     company_name,
     project_title,
     project_type,
@@ -1271,6 +1290,7 @@ const insertProjects = async (request, response) => {
     end_date,
     description,
   } = request.body;
+  const user_id = Number(request.user?.role_id) === 1 && request.body?.user_id ? request.body.user_id : request.user?.id;
   try {
     await JobsModel.insertProjects(
       user_id,
@@ -1303,6 +1323,12 @@ const updateProject = async (request, response) => {
     id,
   } = request.body;
   try {
+    if (Number(request.user?.role_id) !== 1) {
+      const [projRows] = await pool.query(`SELECT user_id FROM user_projects WHERE id = ? LIMIT 1`, [id]);
+      if (projRows.length === 0 || Number(projRows[0].user_id) !== Number(request.user?.id)) {
+        return response.status(403).json({ message: "Access denied. You can only modify your own projects." });
+      }
+    }
     const result = await JobsModel.updateProject(
       company_name,
       project_title,
@@ -1331,7 +1357,25 @@ const updateResume = async (request, response) => {
   let resume = request.body?.resume;
 
   if (request.file) {
+    const allowedResumeMimes = new Set([
+      "application/pdf",
+      "application/msword",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ]);
+    if (!allowedResumeMimes.has(request.file.mimetype)) {
+      return response.status(400).json({ message: "Invalid resume file type. Only PDF, DOC, and DOCX files are allowed." });
+    }
     resume = `data:${request.file.mimetype};base64,${request.file.buffer.toString("base64")}`;
+  } else if (typeof resume === "string" && resume.startsWith("data:")) {
+    const match = resume.match(/^data:([a-zA-Z0-9.+\/-]+);base64,/);
+    const allowedResumeMimes = new Set([
+      "application/pdf",
+      "application/msword",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ]);
+    if (!match || !allowedResumeMimes.has(match[1].toLowerCase())) {
+      return response.status(400).json({ message: "Invalid resume file type. Only PDF, DOC, and DOCX files are allowed." });
+    }
   }
 
   if (!id || !resume) {
@@ -1355,7 +1399,8 @@ const updateResume = async (request, response) => {
 };
 
 const updateSkills = async (request, response) => {
-  const { skills, user_id } = request.body;
+  const { skills } = request.body;
+  const user_id = Number(request.user?.role_id) === 1 && request.body?.user_id ? request.body.user_id : request.user?.id;
   const formattedSkills = Array.isArray(skills) ? skills : [skills];
   try {
     const result = await JobsModel.updateSkills(formattedSkills, user_id);
@@ -1372,7 +1417,8 @@ const updateSkills = async (request, response) => {
 };
 
 const updateVisibility = async (request, response) => {
-  const { visibility_mode, hidden_companies, allow_contact, show_in_search, user_id } = request.body;
+  const { visibility_mode, hidden_companies, allow_contact, show_in_search } = request.body;
+  const user_id = Number(request.user?.role_id) === 1 && request.body?.user_id ? request.body.user_id : request.user?.id;
   try {
     const result = await JobsModel.updateVisibility({
       visibility_mode,
@@ -1394,7 +1440,9 @@ const updateVisibility = async (request, response) => {
 };
 
 const updateAbout = async (request, response) => {
-  const id = request.body?.id || request.body?.user_id || request.user?.id;
+  const id = Number(request.user?.role_id) === 1 && (request.body?.id || request.body?.user_id)
+    ? (request.body.id || request.body.user_id)
+    : request.user?.id;
   const { about } = request.body;
   if (!id) {
     return response.status(400).json({
@@ -1442,10 +1490,17 @@ const updateExperience = async (request, response) => {
     location,
     description,
     id,
-    user_id,
+    industry,
   } = request.body;
+  const user_id = Number(request.user?.role_id) === 1 && request.body?.user_id ? request.body.user_id : request.user?.id;
   const formattedSkills = Array.isArray(skills) ? skills : [skills];
   try {
+    if (Number(request.user?.role_id) !== 1 && id) {
+      const [expRows] = await pool.query(`SELECT user_id FROM user_professional WHERE id = ? LIMIT 1`, [id]);
+      if (expRows.length === 0 || Number(expRows[0].user_id) !== Number(request.user?.id)) {
+        return response.status(403).json({ message: "Access denied. You can only modify your own experience records." });
+      }
+    }
     const result = await JobsModel.updateExperience(
       job_title,
       company_name,
@@ -1457,7 +1512,8 @@ const updateExperience = async (request, response) => {
       location,
       description,
       id,
-      user_id
+      user_id,
+      industry
     );
     response.status(200).send({
       message: "Experience updated successfully",
@@ -1472,9 +1528,10 @@ const updateExperience = async (request, response) => {
 };
 
 const insertExperience = async (request, response) => {
-  const { user_id, experiences } = request.body;
-  if (experiences.length == 0) {
-    throw new Error("Experience should not be empty");
+  const { experiences } = request.body;
+  const user_id = Number(request.user?.role_id) === 1 && request.body?.user_id ? request.body.user_id : request.user?.id;
+  if (!Array.isArray(experiences) || experiences.length === 0) {
+    return response.status(400).json({ message: "Experience should not be empty" });
   }
   try {
     const ids = await JobsModel.insertExperience(user_id, experiences);
@@ -1493,6 +1550,15 @@ const insertExperience = async (request, response) => {
 const deleteExperience = async (request, response) => {
   const { id } = request.query;
   try {
+    if (Number(request.user?.role_id) !== 1) {
+      const [expRows] = await pool.query(`SELECT user_id FROM user_professional WHERE id = ? LIMIT 1`, [id]);
+      if (expRows.length === 0) {
+        return response.status(404).json({ message: "Experience record not found" });
+      }
+      if (Number(expRows[0].user_id) !== Number(request.user?.id)) {
+        return response.status(403).json({ message: "Access denied. You can only delete your own experience records." });
+      }
+    }
     const result = await JobsModel.deleteExperience(id);
     response.status(200).send({
       message: "Experience has been deleted",
@@ -1577,6 +1643,15 @@ const getCourseType = async (request, response) => {
 const deleteProject = async (request, response) => {
   const { id } = request.query;
   try {
+    if (Number(request.user?.role_id) !== 1) {
+      const [projRows] = await pool.query(`SELECT user_id FROM user_projects WHERE id = ? LIMIT 1`, [id]);
+      if (projRows.length === 0) {
+        return response.status(404).json({ message: "Project not found" });
+      }
+      if (Number(projRows[0].user_id) !== Number(request.user?.id)) {
+        return response.status(403).json({ message: "Access denied. You can only delete your own projects." });
+      }
+    }
     const result = await JobsModel.deleteProject(id);
     response.status(200).send({
       message: "Projects has been deleted",
@@ -1591,7 +1666,7 @@ const deleteProject = async (request, response) => {
 };
 
 const saveJobPost = async (request, response) => {
-  const user_id = request.body.user_id || request.user?.id;
+  const user_id = Number(request.user?.role_id) === 1 && request.body?.user_id ? request.body.user_id : request.user?.id;
   const job_post_id = request.body.job_post_id || request.body.jobId;
   if (!user_id || !job_post_id) {
     return response.status(400).json({ message: "Missing user_id or job_post_id" });
@@ -1645,7 +1720,7 @@ const createJobAlert = async (request, response) => {
 };
 
 const getSavedJobs = async (request, response) => {
-  const user_id = request.query.user_id || request.user?.id;
+  const user_id = Number(request.user?.role_id) === 1 && request.query?.user_id ? request.query.user_id : request.user?.id;
   if (!user_id) {
     return response.status(200).send({
       message: "No user id provided",
@@ -1668,9 +1743,16 @@ const getSavedJobs = async (request, response) => {
 
 const removeSavedJobs = async (request, response) => {
   const id = request.query.id || request.body?.id;
-  const user_id = request.query.user_id || request.body?.user_id || request.user?.id;
+  const requestedUserId = request.query.user_id || request.body?.user_id;
+  const user_id = Number(request.user?.role_id) === 1 && requestedUserId ? requestedUserId : request.user?.id;
   const job_post_id = request.query.job_post_id || request.body?.job_post_id || request.query.jobId || request.body?.jobId;
   try {
+    if (id && Number(request.user?.role_id) !== 1) {
+      const [savedRows] = await pool.query(`SELECT user_id FROM saved_jobs WHERE id = ? LIMIT 1`, [id]);
+      if (savedRows.length > 0 && Number(savedRows[0].user_id) !== Number(request.user?.id)) {
+        return response.status(403).json({ message: "Access denied." });
+      }
+    }
     const result = await JobsModel.removeSavedJobs(id, user_id, job_post_id);
     response.status(200).send({
       message: "This job has been removed from your watchlist",
@@ -1685,7 +1767,8 @@ const removeSavedJobs = async (request, response) => {
 };
 
 const checkIsJobApplied = async (request, response) => {
-  const { user_id, job_post_id } = request.query;
+  const { job_post_id } = request.query;
+  const user_id = Number(request.user?.role_id) === 1 && request.query?.user_id ? request.query.user_id : request.user?.id;
   try {
     const result = await JobsModel.checkIsJobApplied(user_id, job_post_id);
     response.status(200).send({
@@ -1701,7 +1784,8 @@ const checkIsJobApplied = async (request, response) => {
 };
 
 const checkIsJobSaved = async (request, response) => {
-  const { user_id, job_post_id } = request.query;
+  const { job_post_id } = request.query;
+  const user_id = Number(request.user?.role_id) === 1 && request.query?.user_id ? request.query.user_id : request.user?.id;
   try {
     const isSaved = await JobsModel.checkIsJobSaved(user_id, job_post_id);
     response.status(200).send({
@@ -1720,6 +1804,12 @@ const updateJobDescription = async (request, response) => {
   const { job_post_id, description, benefits } = request.body;
   const formattedBenefits = Array.isArray(benefits) ? benefits : [benefits];
   try {
+    if (Number(request.user?.role_id) !== 1) {
+      const [jobRows] = await pool.query(`SELECT user_id FROM job_post WHERE id = ? LIMIT 1`, [job_post_id]);
+      if (!jobRows.length || Number(jobRows[0].user_id) !== Number(request.user?.id)) {
+        return response.status(403).json({ message: "Access denied. You do not own this job post." });
+      }
+    }
     const result = await JobsModel.updateJobDescription(
       job_post_id,
       description,
@@ -1738,7 +1828,7 @@ const updateJobDescription = async (request, response) => {
 };
 
 const updateEligibility = async (request, response) => {
-  const {
+  let {
     job_post_id,
     experience_type,
     experience_required,
@@ -1766,6 +1856,12 @@ const updateEligibility = async (request, response) => {
     ? diversity_hiring
     : [diversity_hiring];
   try {
+    if (Number(request.user?.role_id) !== 1) {
+      const [jobRows] = await pool.query(`SELECT user_id FROM job_post WHERE id = ? LIMIT 1`, [job_post_id]);
+      if (!jobRows.length || Number(jobRows[0].user_id) !== Number(request.user?.id)) {
+        return response.status(403).json({ message: "Access denied. You do not own this job post." });
+      }
+    }
     const result = await JobsModel.updateEligibility(
       job_post_id,
       experience_type,
@@ -1809,6 +1905,12 @@ const updateJobNature = async (request, response) => {
     ? work_location
     : [work_location];
   try {
+    if (Number(request.user?.role_id) !== 1) {
+      const [jobRows] = await pool.query(`SELECT user_id FROM job_post WHERE id = ? LIMIT 1`, [job_post_id]);
+      if (!jobRows.length || Number(jobRows[0].user_id) !== Number(request.user?.id)) {
+        return response.status(403).json({ message: "Access denied. You do not own this job post." });
+      }
+    }
     const result = await JobsModel.updateJobNature(
       job_post_id,
       job_nature,
@@ -1829,7 +1931,7 @@ const updateJobNature = async (request, response) => {
 };
 
 const updateJobBasicDetails = async (request, response) => {
-  const {
+  let {
     job_post_id,
     company_name,
     company_logo,
@@ -1851,6 +1953,12 @@ const updateJobBasicDetails = async (request, response) => {
   }
 
   try {
+    if (Number(request.user?.role_id) !== 1) {
+      const [jobRows] = await pool.query(`SELECT user_id FROM job_post WHERE id = ? LIMIT 1`, [job_post_id]);
+      if (!jobRows.length || Number(jobRows[0].user_id) !== Number(request.user?.id)) {
+        return response.status(403).json({ message: "Access denied. You do not own this job post." });
+      }
+    }
     const result = await JobsModel.updateJobBasicDetails(
       job_post_id,
       company_name,
@@ -1891,7 +1999,7 @@ const searchByKeyword = async (request, response) => {
 };
 
 const getAppliedCandidatesCount = async (request, response) => {
-  const { user_id } = request.query;
+  const user_id = Number(request.user?.role_id) === 1 && request.query?.user_id ? request.query.user_id : request.user?.id;
   try {
     const appliedCandidates = await JobsModel.getAppliedCandidatesCount(
       user_id
@@ -1962,7 +2070,8 @@ const StatsOfPost = async (request, response) => {
 };
 
 const getAllCandidateByRecruiter = async (request, response) => {
-  const { user_id, limit, page } = request.query;
+  const { limit, page } = request.query;
+  const user_id = Number(request.user?.role_id) === 1 && request.query?.user_id ? request.query.user_id : request.user?.id;
   try {
     const result = await JobsModel.getAllCandidateByRecruiter(
       user_id,
@@ -2621,6 +2730,30 @@ const updateJobStatus = async (req, res) => {
 
     if (!status) {
       return res.status(400).send({ success: false, message: "status is required" });
+    }
+
+    // Authorization: verify recruiter owns the job post associated with this application (or is Super Admin)
+    if (Number(req.user?.role_id) !== 1) {
+      const [ownerRows] = await pool.query(
+        `SELECT jp.user_id AS recruiter_id
+         FROM applied_jobs aj
+         INNER JOIN job_post jp ON aj.postId = jp.id
+         WHERE aj.id = ? OR (aj.postId = ? AND aj.userId = ?)
+         LIMIT 1`,
+        [targetId || 0, post_id || 0, targetUserId || 0]
+      );
+      if (!ownerRows.length) {
+        return res.status(404).send({ success: false, message: "Application not found" });
+      }
+      if (Number(ownerRows[0].recruiter_id) !== Number(req.user?.id)) {
+        const [teamCheck] = await pool.query(
+          `SELECT id FROM sub_recruiters WHERE ((main_recruiter_id = ? AND sub_recruiter_id = ?) OR (main_recruiter_id = ? AND sub_recruiter_id = ?)) AND status = 'active' LIMIT 1`,
+          [req.user.id, ownerRows[0].recruiter_id, ownerRows[0].recruiter_id, req.user.id]
+        );
+        if (!teamCheck.length) {
+          return res.status(403).send({ success: false, message: "Access denied. You do not have permission to update this application status." });
+        }
+      }
     }
 
     // Update applied_jobs table

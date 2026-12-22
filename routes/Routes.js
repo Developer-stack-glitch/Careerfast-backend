@@ -1,14 +1,44 @@
 const express = require("express");
+const path = require("path");
 const router = express.Router();
 const multer = require("multer");
-const upload = multer({ storage: multer.memoryStorage() });
+
+const ALLOWED_UPLOAD_EXTS = new Set([
+  ".jpg", ".jpeg", ".png", ".webp", ".gif",
+  ".pdf", ".doc", ".docx",
+  ".xlsx", ".xls", ".csv",
+]);
+const ALLOWED_UPLOAD_MIMES = new Set([
+  "image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif",
+  "application/pdf",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "text/csv",
+  "application/csv",
+  "text/plain",
+]);
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB max upload
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    if (!ALLOWED_UPLOAD_EXTS.has(ext) || !ALLOWED_UPLOAD_MIMES.has(file.mimetype)) {
+      return cb(new Error("Invalid file type. Only allowed images, PDF, DOC/DOCX, CSV, and Excel files are permitted."));
+    }
+    cb(null, true);
+  },
+});
+
 const userController = require("../controllers/UserController");
 const LoginController = require("../controllers/LoginController");
 const RoleController = require("../controllers/RoleController");
 const OrganizationController = require("../controllers/OrganizationController");
 const IndustryController = require("../controllers/IndustryController");
 const { verifyToken, verifySuperAdmin, verifyRecruiterOrAdmin } = require("../Validation/Validation");
-const { authLimiter, otpLimiter } = require("../middlewares/rateLimiter");
+const { authLimiter, otpLimiter, publicFormLimiter } = require("../middlewares/rateLimiter");
 const JobsController = require("../controllers/JobsController");
 const EmailController = require("../controllers/EmailController");
 const WebsiteLeadController = require("../controllers/WebsiteLeadController");
@@ -33,18 +63,12 @@ const workshopRegistrationRoutes = require("./workshopRegistrationRoutes");
 const courseRoutes = require("./courseRoutes");
 const blogRoutes = require("./blogRoutes");
 
-
-
-// ...
-router.use("/events", eventRoutes);
-
-
-// Login module APIs
-router.post("/login", LoginController.login);
-router.post("/sendLoginOTP", LoginController.sendLoginOTP);
-router.post("/verifyLoginOTP", LoginController.verifyLoginOTP);
-router.post("/sendApplyEmailOTP", LoginController.sendApplyEmailOTP);
-router.post("/verifyApplyEmailOTP", LoginController.verifyApplyEmailOTP);
+// Login module APIs (with strict rate limiting)
+router.post("/login", authLimiter, LoginController.login);
+router.post("/sendLoginOTP", otpLimiter, LoginController.sendLoginOTP);
+router.post("/verifyLoginOTP", otpLimiter, LoginController.verifyLoginOTP);
+router.post("/sendApplyEmailOTP", otpLimiter, LoginController.sendApplyEmailOTP);
+router.post("/verifyApplyEmailOTP", otpLimiter, LoginController.verifyApplyEmailOTP);
 router.get("/auth/verify-session", verifyToken, (req, res) => {
   res.status(200).json({ success: true, user: req.user });
 });
@@ -109,34 +133,39 @@ router.delete("/admin/roles/:id", verifyToken, verifySuperAdmin, AdminRoleContro
 router.post(
   "/admin/bulk-upload-candidates/preview",
   verifyToken,
+  verifySuperAdmin,
   upload.single("file"),
   BulkCandidateUploadController.previewCandidates
 );
 router.post(
   "/admin/bulk-upload-candidates",
   verifyToken,
+  verifySuperAdmin,
   upload.single("file"),
   BulkCandidateUploadController.uploadCandidates
 );
 router.get(
   "/admin/bulk-upload-candidates/email-status/:jobId",
   verifyToken,
+  verifySuperAdmin,
   BulkCandidateUploadController.getEmailJobStatus
 );
 router.get(
   "/admin/bulk-upload-candidates/sample-template",
+  verifyToken,
+  verifySuperAdmin,
   BulkCandidateUploadController.downloadSampleTemplate
 );
 
 // ==========================================
 // 👥 Recruiter Team & Sub-Recruiter Routes
 // ==========================================
-router.get("/recruiter/team", verifyToken, SubRecruiterController.getTeam);
-router.post("/recruiter/team", verifyToken, SubRecruiterController.createSubRecruiter);
-router.put("/recruiter/team/:id/permissions", verifyToken, SubRecruiterController.updatePermissions);
-router.patch("/recruiter/team/:id/status", verifyToken, SubRecruiterController.toggleStatus);
-router.put("/recruiter/team/:id/status", verifyToken, SubRecruiterController.toggleStatus);
-router.delete("/recruiter/team/:id", verifyToken, SubRecruiterController.deleteSubRecruiter);
+router.get("/recruiter/team", verifyToken, verifyRecruiterOrAdmin, SubRecruiterController.getTeam);
+router.post("/recruiter/team", verifyToken, verifyRecruiterOrAdmin, SubRecruiterController.createSubRecruiter);
+router.put("/recruiter/team/:id/permissions", verifyToken, verifyRecruiterOrAdmin, SubRecruiterController.updatePermissions);
+router.patch("/recruiter/team/:id/status", verifyToken, verifyRecruiterOrAdmin, SubRecruiterController.toggleStatus);
+router.put("/recruiter/team/:id/status", verifyToken, verifyRecruiterOrAdmin, SubRecruiterController.toggleStatus);
+router.delete("/recruiter/team/:id", verifyToken, verifyRecruiterOrAdmin, SubRecruiterController.deleteSubRecruiter);
 
 // Super Admin Team Oversight
 router.get("/admin/recruiters/:id/team", verifyToken, verifySuperAdmin, SubRecruiterController.getAdminRecruiterTeam);
@@ -148,28 +177,28 @@ router.delete("/admin/recruiters/team/:id", verifyToken, verifySuperAdmin, SubRe
 // ==========================================
 // 💼 Recruiter Dynamic Access Endpoint
 // ==========================================
-router.get("/recruiter/my-subscription", verifyToken, RecruiterSubscriptionController.getMySubscription);
-router.post("/recruiter/subscription/consume-view", verifyToken, RecruiterSubscriptionController.consumeResumeView);
-router.post("/recruiter/subscription/consume-download", verifyToken, RecruiterSubscriptionController.consumeResumeDownload);
-router.post("/recruiter/subscription/consume-excel-download", verifyToken, RecruiterSubscriptionController.consumeExcelDownload);
-router.post("/recruiter/candidates/send-email", verifyToken, RecruiterSubscriptionController.sendCandidateEmail);
-router.post("/recruiter/candidates/record-whatsapp", verifyToken, RecruiterSubscriptionController.recordCandidateWhatsApp);
+router.get("/recruiter/my-subscription", verifyToken, verifyRecruiterOrAdmin, RecruiterSubscriptionController.getMySubscription);
+router.post("/recruiter/subscription/consume-view", verifyToken, verifyRecruiterOrAdmin, RecruiterSubscriptionController.consumeResumeView);
+router.post("/recruiter/subscription/consume-download", verifyToken, verifyRecruiterOrAdmin, RecruiterSubscriptionController.consumeResumeDownload);
+router.post("/recruiter/subscription/consume-excel-download", verifyToken, verifyRecruiterOrAdmin, RecruiterSubscriptionController.consumeExcelDownload);
+router.post("/recruiter/candidates/send-email", verifyToken, verifyRecruiterOrAdmin, RecruiterSubscriptionController.sendCandidateEmail);
+router.post("/recruiter/candidates/record-whatsapp", verifyToken, verifyRecruiterOrAdmin, RecruiterSubscriptionController.recordCandidateWhatsApp);
 
 // ==========================================
 // ⚡ Naukri-style Nvites (Job Invitations) APIs
 // ==========================================
-router.post("/nvites/send", verifyToken, NvitesController.sendNvites);
-router.get("/nvites/recruiter", verifyToken, NvitesController.getRecruiterNvites);
+router.post("/nvites/send", verifyToken, verifyRecruiterOrAdmin, NvitesController.sendNvites);
+router.get("/nvites/recruiter", verifyToken, verifyRecruiterOrAdmin, NvitesController.getRecruiterNvites);
 router.get("/nvites/candidate", verifyToken, NvitesController.getCandidateNvites);
 router.post("/nvites/:id/view", verifyToken, NvitesController.markNviteViewed);
 router.post("/nvites/:id/accept", verifyToken, NvitesController.acceptNvite);
 router.post("/nvites/:id/decline", verifyToken, NvitesController.declineNvite);
-router.post("/nvites/:id/resend", verifyToken, NvitesController.resendNvite);
+router.post("/nvites/:id/resend", verifyToken, verifyRecruiterOrAdmin, NvitesController.resendNvite);
 
 
 // User module APIs
 router.get("/getUsers", verifyToken, verifyRecruiterOrAdmin, userController.getUsers);
-router.post("/createUser", userController.createUser);
+router.post("/createUser", authLimiter, userController.createUser);
 router.put("/updateUser/:id", verifyToken, userController.updateUser);
 router.put("/user/status/:id", verifyToken, verifySuperAdmin, userController.updateUserStatus);
 router.put("/candidate/profile-status", verifyToken, userController.updateCandidateProfileStatus);
@@ -253,34 +282,38 @@ router.get("/userAppliedJobs", verifyToken, userController.getUserAppliedJobs);
 router.put(
   "/updateUserAppliedJobStatus",
   verifyToken,
+  verifyRecruiterOrAdmin,
   userController.updateUserAppliedJobStatus
 );
 router.get("/getUserJobPostStatus", verifyToken, userController.getUserJobPostStatus);
-router.post("/jobPosting", verifyToken, JobsController.jobPosting);
-router.put("/updateJobPosting", verifyToken, JobsController.updateJobPosting);
+router.post("/jobPosting", verifyToken, verifyRecruiterOrAdmin, JobsController.jobPosting);
+router.put("/updateJobPosting", verifyToken, verifyRecruiterOrAdmin, JobsController.updateJobPosting);
 router.post("/applyforjob", verifyToken, JobsController.applyForJob);
 router.post("/applyForJob", verifyToken, JobsController.applyForJob);
-router.post("/applyJob", verifyToken, JobsController.applyForJob);
+router.post("/applyJob", verifyToken, applyJob);
 router.get(
   "/getJobAppliedCandidates",
   verifyToken,
+  verifyRecruiterOrAdmin,
   JobsController.getJobAppliedCandidates
 );
 router.get(
   "/getAllAppliedCandidates",
   verifyToken,
+  verifySuperAdmin,
   JobsController.getAllAppliedCandidates
 );
 router.get(
   "/getJobPostByUserId",
   verifyToken,
+  verifyRecruiterOrAdmin,
   JobsController.getJobPostByUserId
 );
-router.delete("/deleteJobPost", verifyToken, JobsController.deleteJobPost);
+router.delete("/deleteJobPost", verifyToken, verifyRecruiterOrAdmin, JobsController.deleteJobPost);
 router.post("/getJobPosts", JobsController.getJobPosts);
 router.get("/job/logo/:id", JobsController.getCompanyLogo);
-router.put("/registrationClose", verifyToken, JobsController.registrationClose);
-router.put("/makeJobActive", verifyToken, JobsController.makeJobActive);
+router.put("/registrationClose", verifyToken, verifyRecruiterOrAdmin, JobsController.registrationClose);
+router.put("/makeJobActive", verifyToken, verifyRecruiterOrAdmin, JobsController.makeJobActive);
 
 // Job Approval Endpoints
 router.get("/getPendingJobs", verifyToken, verifySuperAdmin, JobsController.getPendingJobs);
@@ -297,20 +330,20 @@ router.get("/getSalaryRanges", JobsController.getSalaryRanges);
 router.get("/getLocationCounts", JobsController.getLocationCounts);
 
 // Email verification
-router.post("/sendOTP", EmailController.sendVerificationEmail);
-router.post("/verifyOTP", EmailController.verifyOTP);
-router.put("/forgotPassword", userController.forgotPassword);
-router.post("/insertProfile", userController.insertProfile);
-router.post("/insertHrProfile", verifyToken, userController.insertHrProfile);
+router.post("/sendOTP", otpLimiter, EmailController.sendVerificationEmail);
+router.post("/verifyOTP", otpLimiter, EmailController.verifyOTP);
+router.put("/forgotPassword", authLimiter, userController.forgotPassword);
+router.post("/insertProfile", verifyToken, userController.insertProfile);
+router.post("/insertHrProfile", verifyToken, verifyRecruiterOrAdmin, userController.insertHrProfile);
 router.get("/getHrProfile/:userId", verifyToken, userController.getHrProfile);
 router.get("/getExperienceRange", JobsController.getExperienceRange);
 router.put("/updateSocialLinks", verifyToken, userController.updateSocialLinks);
 router.post("/insertProjects", verifyToken, JobsController.insertProjects);
 router.put("/updateProject", verifyToken, JobsController.updateProject);
-router.post("/VerifyEmail", EmailController.VerifyEmail);
-router.post("/competitionRegistration", EmailController.sendCompetitionRegistration);
-router.post("/mentorQuery", EmailController.sendMentorQuery);
-router.post("/websiteLead", WebsiteLeadController.submitWebsiteLead);
+router.post("/VerifyEmail", otpLimiter, EmailController.VerifyEmail);
+router.post("/competitionRegistration", publicFormLimiter, EmailController.sendCompetitionRegistration);
+router.post("/mentorQuery", publicFormLimiter, EmailController.sendMentorQuery);
+router.post("/websiteLead", publicFormLimiter, WebsiteLeadController.submitWebsiteLead);
 router.put("/updateResume", verifyToken, upload.single("resume"), JobsController.updateResume);
 router.put("/updateSkills", verifyToken, JobsController.updateSkills);
 router.put("/updateVisibility", verifyToken, JobsController.updateVisibility);
@@ -346,7 +379,7 @@ router.get("/getCourseType", JobsController.getCourseType);
 
 router.delete("/deleteProject", verifyToken, JobsController.deleteProject);
 router.post("/saveJobPost", verifyToken, JobsController.saveJobPost);
-router.post("/createJobAlert", JobsController.createJobAlert);
+router.post("/createJobAlert", publicFormLimiter, JobsController.createJobAlert);
 router.get("/getSavedJobs", verifyToken, JobsController.getSavedJobs);
 router.delete("/removeSavedJobs", verifyToken, JobsController.removeSavedJobs);
 router.get("/isProfileUpdated", verifyToken, userController.isProfileUpdated);
@@ -355,9 +388,9 @@ router.get("/checkIsJobApplied", verifyToken, JobsController.checkIsJobApplied);
 router.get("/checkIsJobSaved", verifyToken, JobsController.checkIsJobSaved);
 
 // HR Saved Candidates API
-router.post("/job/saveCandidateHR", verifyToken, JobsController.saveCandidateHR);
-router.get("/job/getSavedCandidatesHR", verifyToken, JobsController.getSavedCandidatesHR);
-router.delete("/job/removeSavedCandidateHR", verifyToken, JobsController.removeSavedCandidateHR);
+router.post("/job/saveCandidateHR", verifyToken, verifyRecruiterOrAdmin, JobsController.saveCandidateHR);
+router.get("/job/getSavedCandidatesHR", verifyToken, verifyRecruiterOrAdmin, JobsController.getSavedCandidatesHR);
+router.delete("/job/removeSavedCandidateHR", verifyToken, verifyRecruiterOrAdmin, JobsController.removeSavedCandidateHR);
 router.put(
   "/updateProfileImage",
   verifyToken,
@@ -374,21 +407,23 @@ router.put(
 router.put(
   "/updateJobDescription",
   verifyToken,
+  verifyRecruiterOrAdmin,
   JobsController.updateJobDescription
 );
-router.put("/updateEligibility", verifyToken, JobsController.updateEligibility);
-router.post("/updateJobStatus", verifyToken, JobsController.updateJobStatus);
+router.put("/updateEligibility", verifyToken, verifyRecruiterOrAdmin, JobsController.updateEligibility);
+router.post("/updateJobStatus", verifyToken, verifyRecruiterOrAdmin, JobsController.updateJobStatus);
 router.get("/searchByKeyword", JobsController.searchByKeyword);
-router.put("/updateJobNature", verifyToken, JobsController.updateJobNature);
+router.put("/updateJobNature", verifyToken, verifyRecruiterOrAdmin, JobsController.updateJobNature);
 router.put(
   "/updateJobBasicDetails",
   verifyToken,
+  verifyRecruiterOrAdmin,
   JobsController.updateJobBasicDetails
 );
-router.post("/dailyStreak", LoginController.dailyStreak);
-router.get("/getDailyStreak", LoginController.getDailyStreak);
-router.put("/changePassword", verifyToken, LoginController.changePassword);
-router.get("/getAppliedCandidatesCount", verifyToken, JobsController.getAppliedCandidatesCount);
+router.post("/dailyStreak", verifyToken, LoginController.dailyStreak);
+router.get("/getDailyStreak", verifyToken, LoginController.getDailyStreak);
+router.put("/changePassword", verifyToken, authLimiter, LoginController.changePassword);
+router.get("/getAppliedCandidatesCount", verifyToken, verifyRecruiterOrAdmin, JobsController.getAppliedCandidatesCount);
 router.get("/getHomePageStats", JobsController.getHomePageStats);
 router.get("/getTrendingSearches", JobsController.getTrendingSearches);
 router.get("/getSearchSuggestions", JobsController.getSearchSuggestions);
@@ -400,12 +435,14 @@ router.get("/getLocations", JobsController.getLocations);
 router.get(
   "/getAllCandidateByRecruiter",
   verifyToken,
+  verifyRecruiterOrAdmin,
   JobsController.getAllCandidateByRecruiter
 );
 
 router.post(
   "/sendAppliedNotification",
   verifyToken,
+  verifyRecruiterOrAdmin,
   NotificationController.sendAppliedNotification
 );
 router.post("/subscribe-topic", verifyToken, NotificationController.subscribeToTopic);
@@ -415,8 +452,6 @@ router.post(
   verifySuperAdmin,
   NotificationController.sendTopicNotification
 );
-
-router.post("/applyJob", applyJob);
 
 // Token management routes
 const SeoController = require("../controllers/SeoController");
@@ -432,21 +467,21 @@ router.use("/workshops", workshopRoutes);
 router.use("/workshop-registration", workshopRegistrationRoutes);
 router.use("/courses", courseRoutes);
 
-// Candidate Search Routes
-router.get("/candidates/search", CandidateSearchController.searchCandidates);
-router.get("/candidates/filter-options", CandidateSearchController.getFilterOptions);
-router.get("/candidates/companies-lookup", CandidateSearchController.lookupCompanies);
+// Candidate Search Routes (strictly Recruiter/Admin)
+router.get("/candidates/search", verifyToken, verifyRecruiterOrAdmin, CandidateSearchController.searchCandidates);
+router.get("/candidates/filter-options", verifyToken, verifyRecruiterOrAdmin, CandidateSearchController.getFilterOptions);
+router.get("/candidates/companies-lookup", verifyToken, verifyRecruiterOrAdmin, CandidateSearchController.lookupCompanies);
 router.get("/users/profile-image/:id", userController.getProfileImage);
 router.get("/users/resume/:id", verifyToken, userController.getResume);
 // Candidate Folders
-router.get("/candidates/folders", verifyToken, CandidateSearchController.getFolders);
-router.post("/candidates/folders", verifyToken, CandidateSearchController.createFolder);
-router.post("/candidates/folders/add-candidates", verifyToken, CandidateSearchController.addCandidatesToFolder);
-router.put("/candidates/folders/:id", verifyToken, CandidateSearchController.updateFolder);
-router.delete("/candidates/folders/:id", verifyToken, CandidateSearchController.deleteFolder);
-router.get("/candidates/folders/:id/candidates", verifyToken, CandidateSearchController.getFolderCandidates);
-router.put("/candidates/folders/:id/candidates/stage", verifyToken, CandidateSearchController.updateCandidateStageInFolder);
-router.delete("/candidates/folders/:id/candidates/:candidateId", verifyToken, CandidateSearchController.removeCandidateFromFolder);
+router.get("/candidates/folders", verifyToken, verifyRecruiterOrAdmin, CandidateSearchController.getFolders);
+router.post("/candidates/folders", verifyToken, verifyRecruiterOrAdmin, CandidateSearchController.createFolder);
+router.post("/candidates/folders/add-candidates", verifyToken, verifyRecruiterOrAdmin, CandidateSearchController.addCandidatesToFolder);
+router.put("/candidates/folders/:id", verifyToken, verifyRecruiterOrAdmin, CandidateSearchController.updateFolder);
+router.delete("/candidates/folders/:id", verifyToken, verifyRecruiterOrAdmin, CandidateSearchController.deleteFolder);
+router.get("/candidates/folders/:id/candidates", verifyToken, verifyRecruiterOrAdmin, CandidateSearchController.getFolderCandidates);
+router.put("/candidates/folders/:id/candidates/stage", verifyToken, verifyRecruiterOrAdmin, CandidateSearchController.updateCandidateStageInFolder);
+router.delete("/candidates/folders/:id/candidates/:candidateId", verifyToken, verifyRecruiterOrAdmin, CandidateSearchController.removeCandidateFromFolder);
 
 // HR Dashboard APIs
 const HrDashboardController = require("../controllers/HrDashboardController");
@@ -461,7 +496,7 @@ router.get("/hr/dashboard/credits", verifyToken, verifyRecruiterOrAdmin, HrDashb
 // 🎫 Support Ticket Routes
 // ==========================================
 const SupportTicketController = require("../controllers/SupportTicketController");
-router.post("/support/tickets", SupportTicketController.createTicket);
+router.post("/support/tickets", publicFormLimiter, SupportTicketController.createTicket);
 router.get("/support/tickets", verifyToken, verifySuperAdmin, SupportTicketController.getAllTickets);
 router.get("/support/tickets/stats", verifyToken, verifySuperAdmin, SupportTicketController.getStats);
 router.get("/support/tickets/:id", verifyToken, SupportTicketController.getTicketById);
