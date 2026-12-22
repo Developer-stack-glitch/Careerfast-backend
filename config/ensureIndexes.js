@@ -139,6 +139,7 @@ async function ensureDatabaseIndexes() {
     await ensureIndex("users", "idx_users_gender", "gender(10)");
     await ensureIndex("users", "idx_users_last_login", "last_login");
     await ensureIndex("users", "idx_users_role_comp", "role_id, profile_completion");
+    await ensureIndex("users", "idx_users_email", "email(191)");
 
     // Indexes on `applied_jobs`
     await ensureIndex("applied_jobs", "idx_applied_jobs_userId", "userId");

@@ -702,8 +702,13 @@ const getUserType = async (request, response) => {
 const updateBasicDetails = async (request, response) => {
   try {
     const payload = { ...request.body };
-    if (request.user && request.user.id && request.user.role_id !== 1) {
-      payload.user_id = request.user.id;
+    if (request.user && request.user.id) {
+      if (request.user.role_id !== 1) {
+        payload.user_id = request.user.id;
+      }
+      if (!payload._currentEmail && Number(payload.user_id || request.user.id) === Number(request.user.id)) {
+        payload._currentEmail = request.user.email || "";
+      }
     }
     const result = await userModel.updateBasicDetails(payload);
     response.status(200).send({

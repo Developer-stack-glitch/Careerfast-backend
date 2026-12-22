@@ -21,19 +21,22 @@ const UserModel = {
   recalculateProfileCompletion: async (userId) => {
     try {
       if (!userId) return;
+      // Use lightweight indexed/VARCHAR(512) columns (profile_image_src, resume_src)
+      // instead of reading multi-MB LONGTEXT blobs (profile_image, resume) on every save.
+      // Only write if profile_completion actually changed to avoid unnecessary row locks.
       await pool.query(`
         UPDATE users u
-        LEFT JOIN (SELECT user_id FROM user_education WHERE is_deleted = 0 AND user_id = ? GROUP BY user_id) ue ON u.id = ue.user_id
+        LEFT JOIN (SELECT user_id FROM user_education WHERE is_deleted = 0 AND user_id = ? LIMIT 1) ue ON u.id = ue.user_id
         SET u.profile_completion = (
-          (CASE WHEN NULLIF(TRIM(u.first_name), '') IS NOT NULL AND NULLIF(TRIM(u.email), '') IS NOT NULL AND NULLIF(TRIM(u.phone), '') IS NOT NULL THEN 20 
+          (CASE WHEN NULLIF(TRIM(u.first_name), '') IS NOT NULL AND NULLIF(TRIM(u.email), '') IS NOT NULL AND NULLIF(TRIM(u.phone), '') IS NOT NULL THEN 20
                 WHEN NULLIF(TRIM(u.first_name), '') IS NOT NULL AND (NULLIF(TRIM(u.email), '') IS NOT NULL OR NULLIF(TRIM(u.phone), '') IS NOT NULL) THEN 10 ELSE 0 END) +
-          (CASE WHEN u.profile_image IS NOT NULL AND u.profile_image != '' AND u.profile_image != 'null' AND u.profile_image != '#' THEN 10 ELSE 0 END) +
+          (CASE WHEN u.profile_image_src IS NOT NULL AND u.profile_image_src != '' THEN 10 ELSE 0 END) +
           (CASE WHEN u.location IS NOT NULL AND u.location != '' AND u.location != 'null' AND u.location != 'Not Specified' AND u.location != 'Location N/A' THEN 10 ELSE 0 END) +
           (CASE WHEN (u.about IS NOT NULL AND u.about != '') OR (u.headline IS NOT NULL AND u.headline != '') THEN 10 ELSE 0 END) +
           (CASE WHEN (u.experince_type IS NOT NULL AND u.experince_type != '') OR u.total_years > 0 THEN 15 ELSE 0 END) +
           (CASE WHEN ue.user_id IS NOT NULL OR NULLIF(u.course, '') IS NOT NULL OR NULLIF(u.class, '') IS NOT NULL THEN 15 ELSE 0 END) +
           (CASE WHEN u.skills IS NOT NULL AND u.skills != '' AND u.skills != '[]' AND u.skills != 'null' THEN 10 ELSE 0 END) +
-          (CASE WHEN u.resume IS NOT NULL AND u.resume != '' AND u.resume != '#' AND u.resume != 'null' AND u.resume != 'Resume' THEN 10 ELSE 0 END)
+          (CASE WHEN u.resume_src IS NOT NULL AND u.resume_src != '' THEN 10 ELSE 0 END)
         ),
         u.updated_date = CURRENT_TIMESTAMP
         WHERE u.id = ?
@@ -1484,16 +1487,20 @@ const UserModel = {
         },
       ];
 
-      // Update email only if provided and not already used by another user
+      // Update email only if provided, actually changed, and not already used by another user
       if (data.email && String(data.email).trim()) {
         const cleanEmail = String(data.email).trim();
-        const [dup] = await pool.query(
-          `SELECT id FROM users WHERE email = ? AND id != ? LIMIT 1`,
-          [cleanEmail, uid]
-        );
-        if (dup.length === 0) {
-          updates.push(`email = ?`);
-          params.push(cleanEmail);
+        const currentEmail = data._currentEmail ? String(data._currentEmail).trim() : "";
+        const emailChanged = !currentEmail || cleanEmail.toLowerCase() !== currentEmail.toLowerCase();
+        if (emailChanged) {
+          const [dup] = await pool.query(
+            `SELECT id FROM users WHERE email = ? AND id != ? LIMIT 1`,
+            [cleanEmail, uid]
+          );
+          if (dup.length === 0) {
+            updates.push(`email = ?`);
+            params.push(cleanEmail);
+          }
         }
       }
 
@@ -1511,7 +1518,7 @@ const UserModel = {
       params.push(uid);
       const query = `UPDATE users SET ${updates.join(", ")} WHERE id = ?`;
       const [result] = await pool.query(query, params);
-      UserModel.recalculateProfileCompletion(uid);
+      UserModel.recalculateProfileCompletion(uid).catch(() => {});
       return result.affectedRows;
     } catch (error) {
       throw new Error(error.message);
