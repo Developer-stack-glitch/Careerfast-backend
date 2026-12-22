@@ -1,4 +1,4 @@
-const pool = require('../config/dbconfig');
+const pool = require('../config/dbConfig');
 
 const MIGRATIONS = [
   { table: 'users', column: 'highest_education', def: 'VARCHAR(100) NULL' },
