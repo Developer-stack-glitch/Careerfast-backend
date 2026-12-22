@@ -62,34 +62,144 @@ function normalizeCityName(city = "") {
     .trim();
 }
 
+function cleanPostalAreaName(name = "", city = "") {
+  let cleaned = String(name || "").trim();
+  if (city) {
+    const escaped = city.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    cleaned = cleaned.replace(new RegExp(`\\s*\\(${escaped}\\)\\s*$`, "i"), "").trim();
+  }
+  cleaned = cleaned
+    .replace(/\s*\([^)]*\)\s*$/i, "")
+    .replace(/\s+(S\.?O\.?|B\.?O\.?|H\.?O\.?|P\.?O\.?|R\.?S\.?)$/i, "")
+    .replace(/\s+(Industrial\s+Estate|Ind\.?\s*Estate|North|South|East|West|Central|Extn\.?|Extension|Annex|Annexe|Camp|Depot|Sector|Bazaar|Bazar)$/i, "")
+    .replace(/\s+-\s*\d+$/i, "")
+    .trim();
+  return cleaned;
+}
+
+async function queryPostalOffices(searchText, { targetCity = "", targetState = "", timeoutMs = 2500 } = {}) {
+  if (!searchText || searchText.length < 3) return [];
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const url = `https://api.postalpincode.in/postoffice/${encodeURIComponent(searchText)}`;
+    const resp = await fetch(url, { signal: controller.signal });
+    if (!resp.ok) return [];
+    const json = await resp.json();
+    const list = json?.[0]?.PostOffice || [];
+    if (!Array.isArray(list) || list.length === 0) return [];
+
+    const qLower = searchText.toLowerCase().trim();
+    const cityLower = normalizeCityName(targetCity).toLowerCase();
+    const stateLower = targetState.toLowerCase().trim();
+    const out = [];
+    const seen = new Set();
+
+    for (const po of list) {
+      const poState = String(po.State || "").trim();
+      const poDistrict = String(po.District || "").trim();
+      if (stateLower && poState && !poState.toLowerCase().includes(stateLower) && !stateLower.includes(poState.toLowerCase())) {
+        continue;
+      }
+      if (cityLower && poDistrict) {
+        const dLower = poDistrict.toLowerCase();
+        const isSameCity = dLower.includes(cityLower) || cityLower.includes(dLower);
+        if (!isSameCity && stateLower && !poState.toLowerCase().includes(stateLower)) {
+          continue;
+        }
+        if (!isSameCity) continue;
+      }
+
+      const rawName = String(po.Name || "").trim();
+      const cleaned = cleanPostalAreaName(rawName, targetCity);
+      const candidates = [cleaned];
+      if (rawName && rawName.toLowerCase() !== cleaned.toLowerCase() && !/\b(S\.?O|B\.?O|H\.?O|P\.?O)\b\.?$/i.test(rawName)) {
+        candidates.push(rawName);
+      }
+
+      for (const candidate of candidates) {
+        const key = candidate.toLowerCase();
+        if (!candidate || !key.includes(qLower) || seen.has(key)) continue;
+        seen.add(key);
+        const cityOut = poDistrict || normalizeCityName(targetCity);
+        const fullLabel = [candidate, cityOut, poState, "India"].filter(Boolean).join(", ");
+        out.push({
+          label: fullLabel,
+          value: fullLabel,
+          name: candidate,
+          mainText: cityOut ? `${candidate}, ${cityOut}` : candidate,
+          subText: [poState, "India"].filter(Boolean).join(", "),
+          city: cityOut,
+          state: poState,
+          country: "India",
+          postcode: po.Pincode ? String(po.Pincode).trim() : "",
+          type: "locality",
+          isPlace: true,
+        });
+      }
+    }
+    return out;
+  } catch (err) {
+    console.warn("Postal office lookup failed or timed out:", err.message);
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function scoreNameMatch(name = "", qLower = "") {
+  if (!qLower) return 0;
+  const n = name.toLowerCase().trim();
+  if (n === qLower) return 120;
+  if (n.startsWith(qLower)) return 85;
+  if (n.split(/[\s\-/]+/).some((w) => w.startsWith(qLower))) return 55;
+  if (n.includes(qLower)) return 30;
+  return -1;
+}
+
 function parsePhotonFeatures(features, { targetQuery = "", targetCity = "", targetState = "" } = {}) {
   if (!Array.isArray(features)) return [];
 
   const qLower = targetQuery.toLowerCase().trim();
   const cityLower = normalizeCityName(targetCity).toLowerCase();
   const stateLower = targetState.toLowerCase().trim();
+  const parsed = [];
 
-  const parsed = features
-    .map((f) => {
-      const p = f.properties;
-      if (!p || !p.name) return null;
-      if (!isIndianLocation(p.country, p.countrycode)) return null;
-      if (p.osm_value === "country") return null;
+  for (const f of features) {
+    const p = f.properties;
+    if (!p || !p.name) continue;
+    if (!isIndianLocation(p.country, p.countrycode)) continue;
+    if (p.osm_value === "country") continue;
 
-      const isPlace = PLACE_TYPES.has(p.osm_value);
-      if (!isPlace) return null;
+    const isPlace = PLACE_TYPES.has(p.osm_value);
+    if (!isPlace) continue;
 
-      const name = String(p.name).trim();
-      const cityVal = p.city || p.county || p.district || "";
+    const rawName = String(p.name).trim();
+    const cityVal = p.city || p.county || p.district || "";
+    const state = p.state || "";
+    const country = p.country || "India";
+    const postcode = p.postcode ? String(p.postcode).trim() : "";
+
+    if (stateLower && state && !state.toLowerCase().includes(stateLower) && !stateLower.includes(state.toLowerCase())) {
+      continue;
+    }
+
+    // If Photon matched via p.city/sub-district (e.g. name="Teynampet", city="Guindy" for query "guin"),
+    // emit "Guindy" itself instead of returning unrelated "Teynampet".
+    const nameMatch = scoreNameMatch(rawName, qLower);
+    const cityFieldMatch = targetCity && qLower && cityVal ? scoreNameMatch(cityVal, qLower) : -1;
+
+    const candidates = [];
+    if (!qLower || nameMatch >= 0) {
+      candidates.push({ name: rawName, matchScore: Math.max(0, nameMatch), postcode });
+    }
+    if (targetCity && qLower && cityFieldMatch >= 0 && cityVal.toLowerCase() !== rawName.toLowerCase() && cityVal.toLowerCase() !== cityLower) {
+      candidates.push({ name: cityVal, matchScore: cityFieldMatch, postcode: "" });
+    }
+
+    for (const cand of candidates) {
+      const name = cand.name;
       const city = cityVal && cityVal.toLowerCase() !== name.toLowerCase() ? cityVal : (targetCity ? normalizeCityName(targetCity) : null);
-      const state = p.state || "";
-      const country = p.country || "India";
-      const postcode = p.postcode ? String(p.postcode).trim() : "";
-
-      if (stateLower && state && !state.toLowerCase().includes(stateLower) && !stateLower.includes(state.toLowerCase())) {
-        return null;
-      }
-
       const mainText = city && !name.toLowerCase().includes(city.toLowerCase())
         ? `${name}, ${city}`
         : name;
@@ -103,25 +213,18 @@ function parsePhotonFeatures(features, { targetQuery = "", targetCity = "", targ
       if (country && !fullParts.some((x) => x.toLowerCase() === country.toLowerCase())) fullParts.push(country);
       const fullLabel = fullParts.join(", ");
 
-      const nameLower = name.toLowerCase();
-      let score = 0;
-      if (qLower) {
-        if (nameLower === qLower) score += 100;
-        else if (nameLower.startsWith(qLower)) score += 60;
-        else if (nameLower.includes(qLower)) score += 25;
-      }
+      let score = cand.matchScore;
       if (cityLower && (cityVal.toLowerCase().includes(cityLower) || String(p.county || "").toLowerCase().includes(cityLower))) {
         score += 35;
       }
       if (stateLower && state.toLowerCase().includes(stateLower)) {
         score += 20;
       }
-      // Prefer suburbs/neighbourhoods/localities when scoping by city
       const typeRank = CITY_RANK[p.osm_value] || 4;
       score += targetCity ? (6 - typeRank) * 4 : (typeRank === 2 ? 12 : 4);
-      if (postcode) score += 3;
+      if (cand.postcode) score += 3;
 
-      return {
+      parsed.push({
         label: fullLabel,
         value: fullLabel,
         name,
@@ -130,13 +233,13 @@ function parsePhotonFeatures(features, { targetQuery = "", targetCity = "", targ
         city: city || name,
         state,
         country,
-        postcode,
+        postcode: cand.postcode,
         type: p.osm_value || "location",
         isPlace: true,
         _score: score,
-      };
-    })
-    .filter(Boolean);
+      });
+    }
+  }
 
   parsed.sort((a, b) => b._score - a._score);
 
@@ -268,25 +371,46 @@ async function fetchLocationsInternal(query = "", { city = "", state = "" } = {}
     let results = [];
     const parseOpts = { targetQuery: q, targetCity: normCity, targetState: normState };
 
-    // 1. Primary: Photon with osm_tag=place
+    // 1. Primary: Run Photon (osm_tag=place) + Indian Postal Office prefix search IN PARALLEL for area queries
     if (normCity && q) {
-      const scopedFeatures = await queryPhoton(`${q} ${normCity}`, { limit: 20 });
-      results = parsePhotonFeatures(scopedFeatures, parseOpts);
+      const [scopedFeatures, postalResults] = await Promise.all([
+        queryPhoton(`${q} ${normCity}`, { limit: 20 }),
+        queryPostalOffices(q, { targetCity: normCity, targetState: normState }),
+      ]);
+      const photonResults = parsePhotonFeatures(scopedFeatures, parseOpts);
 
-      // Retry without city (filtered to state) so towns/suburbs like Devanahalli match cleanly
-      if (results.length < 3) {
+      const seen = new Set();
+      const merged = [];
+      for (const item of [...postalResults, ...photonResults]) {
+        const k = `${item.name.toLowerCase()}|${item.state.toLowerCase()}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          merged.push(item);
+        }
+      }
+
+      // Retry wider (state-scoped) only if still sparse
+      if (merged.length < 3) {
         const widerFeatures = await queryPhoton(normState ? `${q} ${normState}` : q, { limit: 20 });
         const widerParsed = parsePhotonFeatures(widerFeatures, parseOpts);
-        const seen = new Set(results.map((r) => `${r.name.toLowerCase()}|${r.state.toLowerCase()}`));
         for (const item of widerParsed) {
           const k = `${item.name.toLowerCase()}|${item.state.toLowerCase()}`;
           if (!seen.has(k)) {
             seen.add(k);
-            results.push(item);
+            merged.push(item);
           }
         }
-        results = results.slice(0, 20);
       }
+
+      const qLower = q.toLowerCase();
+      merged.sort((a, b) => {
+        const sa = scoreNameMatch(a.name, qLower);
+        const sb = scoreNameMatch(b.name, qLower);
+        if (sb !== sa) return sb - sa;
+        if (Boolean(b.postcode) !== Boolean(a.postcode)) return b.postcode ? 1 : -1;
+        return a.name.localeCompare(b.name);
+      });
+      results = merged.slice(0, 20);
     } else if (normCity && !q) {
       const cityFeatures = await queryPhoton(normState ? `${normCity} ${normState}` : normCity, { limit: 25 });
       results = parsePhotonFeatures(cityFeatures, parseOpts);
