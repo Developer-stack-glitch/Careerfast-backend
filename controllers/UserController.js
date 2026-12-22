@@ -716,6 +716,18 @@ const updateBasicDetails = async (request, response) => {
       data: result,
     });
   } catch (error) {
+    const isEmailExists =
+      error?.statusCode === 409 ||
+      error?.code === "EMAIL_EXISTS" ||
+      (error?.code === "ER_DUP_ENTRY" && /email/i.test(error?.message || ""));
+    if (isEmailExists) {
+      return response.status(409).send({
+        success: false,
+        field: "email",
+        code: "EMAIL_EXISTS",
+        message: "This email address already exists. Please use a different email address.",
+      });
+    }
     response.status(500).send({
       message: "Error while updating",
       details: error.message,

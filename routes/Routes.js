@@ -260,9 +260,11 @@ router.get(
   JobsController.getWorklocation
 );
 
-// Worldwide Location Search / Autocomplete API
+// Worldwide Location Search / Autocomplete & Reverse Geocode API
 router.get("/location/search", LocationController.searchLocations);
 router.get("/locations/search", LocationController.searchLocations);
+router.get("/location/reverse", LocationController.reverseGeocode);
+router.get("/locations/reverse", LocationController.reverseGeocode);
 
 router.get(
   "/job/durationTypes/get",

@@ -1489,18 +1489,23 @@ const UserModel = {
 
       // Update email only if provided, actually changed, and not already used by another user
       if (data.email && String(data.email).trim()) {
-        const cleanEmail = String(data.email).trim();
-        const currentEmail = data._currentEmail ? String(data._currentEmail).trim() : "";
-        const emailChanged = !currentEmail || cleanEmail.toLowerCase() !== currentEmail.toLowerCase();
+        const cleanEmail = String(data.email).trim().toLowerCase();
+        const currentEmail = data._currentEmail ? String(data._currentEmail).trim().toLowerCase() : "";
+        const emailChanged = !currentEmail || cleanEmail !== currentEmail;
         if (emailChanged) {
           const [dup] = await pool.query(
-            `SELECT id FROM users WHERE email = ? AND id != ? LIMIT 1`,
+            `SELECT id FROM users WHERE LOWER(email) = ? AND id != ? LIMIT 1`,
             [cleanEmail, uid]
           );
-          if (dup.length === 0) {
-            updates.push(`email = ?`);
-            params.push(cleanEmail);
+          if (dup.length > 0) {
+            const dupErr = new Error("This email address already exists. Please use a different email address.");
+            dupErr.statusCode = 409;
+            dupErr.code = "EMAIL_EXISTS";
+            dupErr.field = "email";
+            throw dupErr;
           }
+          updates.push(`email = ?`);
+          params.push(cleanEmail);
         }
       }
 
@@ -1521,6 +1526,16 @@ const UserModel = {
       UserModel.recalculateProfileCompletion(uid).catch(() => {});
       return result.affectedRows;
     } catch (error) {
+      if (error?.code === "EMAIL_EXISTS" || error?.statusCode === 409) {
+        throw error;
+      }
+      if (error?.code === "ER_DUP_ENTRY" && /email/i.test(error?.sqlMessage || error?.message || "")) {
+        const dupErr = new Error("This email address already exists. Please use a different email address.");
+        dupErr.statusCode = 409;
+        dupErr.code = "EMAIL_EXISTS";
+        dupErr.field = "email";
+        throw dupErr;
+      }
       throw new Error(error.message);
     }
   },
