@@ -42,6 +42,7 @@ const defaultAllowedOrigins = [
   "https://careerfast.in",
   "https://www.careerfast.in",
   "https://hr.careerfast.in",
+  "https://recruit.careerfast.in",
   "http://localhost:3000",
   "http://localhost:3001",
   "http://localhost:3002",
@@ -54,13 +55,16 @@ const envAllowedOrigins = (process.env.CORS_ORIGINS || "")
   .map((o) => o.trim())
   .filter(Boolean);
 const allowedOrigins = new Set([...defaultAllowedOrigins, ...envAllowedOrigins]);
+const careerfastSubdomainPattern = /^https:\/\/([a-z0-9-]+\.)?careerfast\.in$/i;
 
 app.use(
   cors({
     origin: (origin, callback) => {
       // Allow same-origin / server-to-server / curl requests with no Origin header
       if (!origin) return callback(null, true);
-      if (allowedOrigins.has(origin)) return callback(null, true);
+      if (allowedOrigins.has(origin) || careerfastSubdomainPattern.test(origin)) {
+        return callback(null, true);
+      }
       return callback(new Error("CORS policy: Origin not allowed"), false);
     },
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
