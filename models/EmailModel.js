@@ -681,9 +681,13 @@ const sendTeamMemberInviteEmail = async (email, password, recruiterName) => {
 };
 
 // Send candidate registration welcome email with neat professional UI & brand logo
-const sendCandidateWelcomeEmail = async ({ email, first_name, last_name }) => {
+const sendCandidateWelcomeEmail = async ({ email, first_name, last_name, password = null }) => {
   try {
-    const candidateName = `${first_name || ""} ${last_name || ""}`.trim() || "Candidate";
+    const rawCandidateName = `${first_name || ""} ${last_name || ""}`.trim() || "Candidate";
+    const candidateName = escapeHtml(rawCandidateName);
+    const safeEmail = escapeHtml(email);
+    const safeFirstName = escapeHtml(first_name || "Candidate");
+    const safePassword = password ? escapeHtml(password) : "";
     const frontendUrl = process.env.FRONTEND_URL || "https://careerfast.in";
     const currentYear = new Date().getFullYear();
 
@@ -746,7 +750,7 @@ const sendCandidateWelcomeEmail = async ({ email, first_name, last_name }) => {
               <!-- Greeting -->
               <div style="text-align: center; margin-bottom: 24px;">
                 <h1 style="font-size: 24px; font-weight: 800; color: #0f172a; margin: 0 0 10px 0; line-height: 1.3;">
-                  Welcome to CareerFast, ${first_name || "Candidate"}!
+                  Welcome to CareerFast, ${safeFirstName}!
                 </h1>
                 <p style="font-size: 15px; line-height: 1.6; color: #475569; margin: 0;">
                   Your candidate profile has been created successfully. You're now connected to a smarter, AI-driven way to discover jobs and accelerate your career.
@@ -765,8 +769,15 @@ const sendCandidateWelcomeEmail = async ({ email, first_name, last_name }) => {
                   </tr>
                   <tr style="border-bottom: 1px dashed #e2e8f0;">
                     <td style="color: #64748b; font-weight: 500; padding: 6px 0;">Registered Email</td>
-                    <td align="right" style="color: #0f172a; font-weight: 600; padding: 6px 0;">${email}</td>
+                    <td align="right" style="color: #0f172a; font-weight: 600; padding: 6px 0;">${safeEmail}</td>
                   </tr>
+                  ${safePassword ? `
+                  <tr style="border-bottom: 1px dashed #e2e8f0;">
+                    <td style="color: #64748b; font-weight: 500; padding: 6px 0;">Temporary Password</td>
+                    <td align="right" style="padding: 6px 0;">
+                      <span style="display: inline-block; background: #ede9fe; color: #4c1d95; font-family: monospace; font-size: 13px; font-weight: 700; padding: 3px 10px; border-radius: 6px; letter-spacing: 0.4px;">${safePassword}</span>
+                    </td>
+                  </tr>` : ""}
                   <tr style="border-bottom: 1px dashed #e2e8f0;">
                     <td style="color: #64748b; font-weight: 500; padding: 6px 0;">Account Role</td>
                     <td align="right" style="color: #6366f1; font-weight: 600; padding: 6px 0;">Candidate / Job Seeker</td>
@@ -776,6 +787,7 @@ const sendCandidateWelcomeEmail = async ({ email, first_name, last_name }) => {
                     <td align="right" style="color: #059669; font-weight: 600; padding: 6px 0;">Active ✓</td>
                   </tr>
                 </table>
+                ${safePassword ? `<p style="margin: 12px 0 0; font-size: 12px; color: #64748b; line-height: 1.4;">For your security, please change this temporary password after signing in. You can use it anytime to sign in with email &amp; password.</p>` : ""}
               </div>
 
               <!-- 3 Steps Section -->
@@ -1109,7 +1121,7 @@ const sendRecruiterWelcomeEmail = async ({
 }) => {
   try {
     const isProduction = process.env.NODE_ENV === "production";
-    const defaultHrUrl = isProduction ? "http://recruit.careerfast.in" : "http://localhost:3001";
+    const defaultHrUrl = isProduction ? "https://recruit.careerfast.in" : "http://localhost:3001";
     const baseHrUrl = portalUrl || process.env.HR_PORTAL_URL || defaultHrUrl;
     const loginUrl = `${baseHrUrl.replace(/\/+$/, '')}/login`;
     const currentYear = new Date().getFullYear();

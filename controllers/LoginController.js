@@ -1,6 +1,7 @@
 const LoginModel = require("../models/LoginModel");
 const UserModel = require("../models/UserModel");
-const { sendApplyOtpEmail, sendLoginOtpEmail } = require("../models/EmailModel");
+const bcrypt = require("bcrypt");
+const { sendApplyOtpEmail, sendLoginOtpEmail, sendCandidateWelcomeEmail } = require("../models/EmailModel");
 const { response, request } = require("express");
 const jwt = require("jsonwebtoken");
 const moment = require("moment-timezone");
@@ -495,15 +496,28 @@ const verifyApplyEmailOTP = async (req, res) => {
 
     let userId;
     if (!existingRows || existingRows.length === 0) {
+      // New user registration via Email OTP: generate random temporary password & email welcome credentials
+      const tempPassword = crypto.randomBytes(9).toString("base64url");
+      const tempPasswordHash = await bcrypt.hash(tempPassword, 10);
+
       const [insertRes] = await pool.query(
         `INSERT INTO users (
           role_id, first_name, last_name, phone_code, phone, email, password,
           is_email_verified, is_profile_completed, is_active, allocated_seats,
           created_date, last_login, last_active
-        ) VALUES (2, '', '', '+91', '', ?, '', 1, 0, 1, 0, NOW(), NOW(), NOW())`,
-        [cleanEmail]
+        ) VALUES (2, '', '', '+91', '', ?, ?, 1, 0, 1, 0, NOW(), NOW(), NOW())`,
+        [cleanEmail, tempPasswordHash]
       );
       userId = insertRes.insertId;
+
+      sendCandidateWelcomeEmail({
+        email: cleanEmail,
+        first_name: "",
+        last_name: "",
+        password: tempPassword,
+      }).catch((mailErr) => {
+        console.error("⚠️ Failed to send Email OTP candidate welcome email:", mailErr.message);
+      });
     } else {
       const existing = existingRows[0];
       if (Number(existing.role_id) === 3) {

@@ -1,7 +1,10 @@
 const { OAuth2Client } = require("google-auth-library");
+const crypto = require("crypto");
+const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
 const pool = require("../config/dbConfig");
 const UserModel = require("../models/UserModel");
+const { sendCandidateWelcomeEmail, sendRecruiterWelcomeEmail } = require("../models/EmailModel");
 
 exports.googleLogin = async (req, res) => {
   try {
@@ -107,7 +110,10 @@ exports.googleLogin = async (req, res) => {
         .query("UPDATE users SET last_login = NOW(), last_active = NOW() WHERE id = ?", [user.id])
         .catch(() => {});
     } else {
-      // New user registration via Google (Candidate role)
+      // New user registration via Google: generate random temporary password & email welcome credentials
+      const tempPassword = crypto.randomBytes(9).toString("base64url");
+      const tempPasswordHash = await bcrypt.hash(tempPassword, 10);
+
       const insertQuery = `
         INSERT INTO users (
           role_id,
@@ -125,7 +131,7 @@ exports.googleLogin = async (req, res) => {
           created_date,
           last_login,
           last_active
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 1, 0, NOW(), NOW(), NOW())
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 1, 0, NOW(), NOW(), NOW())
       `;
 
       const [insertResult] = await pool.query(insertQuery, [
@@ -135,7 +141,7 @@ exports.googleLogin = async (req, res) => {
         "+91",
         "",
         email,
-        "",
+        tempPasswordHash,
         picture,
       ]);
 
@@ -144,6 +150,28 @@ exports.googleLogin = async (req, res) => {
         [insertResult.insertId]
       );
       user = newUserRows[0];
+
+      // Send welcome email with random temporary password asynchronously (never block login)
+      if (targetRoleId === 3) {
+        sendRecruiterWelcomeEmail({
+          email,
+          password: tempPassword,
+          name: `${firstName} ${lastName}`.trim() || "Recruiter",
+          companyName: "CareerFast Partner",
+          roleType: "recruiter",
+        }).catch((mailErr) => {
+          console.error("⚠️ Failed to send Google recruiter welcome email:", mailErr.message);
+        });
+      } else {
+        sendCandidateWelcomeEmail({
+          email,
+          first_name: firstName,
+          last_name: lastName,
+          password: tempPassword,
+        }).catch((mailErr) => {
+          console.error("⚠️ Failed to send Google candidate welcome email:", mailErr.message);
+        });
+      }
     }
 
     // Save FCM token if provided
