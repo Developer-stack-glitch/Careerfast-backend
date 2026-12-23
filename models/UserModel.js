@@ -1398,6 +1398,12 @@ const UserModel = {
         { key: lastName, col: "last_name" },
         { key: data.gender, col: "gender" },
         { key: data.dob, col: "dob" },
+        {
+          key: data.phone_code
+            ? String(data.phone_code).trim().slice(0, 7)
+            : undefined,
+          col: "phone_code",
+        },
         { key: data.phone, col: "phone" },
         { key: loc, col: "location" },
         { key: data.is_email_verified, col: "is_email_verified" },
