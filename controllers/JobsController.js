@@ -1748,7 +1748,7 @@ const removeSavedJobs = async (request, response) => {
   const job_post_id = request.query.job_post_id || request.body?.job_post_id || request.query.jobId || request.body?.jobId;
   try {
     if (id && Number(request.user?.role_id) !== 1) {
-      const [savedRows] = await pool.query(`SELECT user_id FROM saved_jobs WHERE id = ? LIMIT 1`, [id]);
+      const [savedRows] = await pool.query(`SELECT user_id FROM user_saved_jobs WHERE id = ? LIMIT 1`, [id]);
       if (savedRows.length > 0 && Number(savedRows[0].user_id) !== Number(request.user?.id)) {
         return response.status(403).json({ message: "Access denied." });
       }

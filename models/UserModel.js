@@ -1342,7 +1342,7 @@ const UserModel = {
 
       // Handle name splitting if provided as single string
       let firstName = data.first_name || data.firstName;
-      let lastName = data.last_name || data.lastName;
+      let lastName = data.last_name !== undefined ? data.last_name : data.lastName;
       if (data.name && (!firstName || !lastName)) {
         const parts = String(data.name).trim().split(" ");
         if (!firstName) firstName = parts[0] || "";
