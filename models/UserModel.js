@@ -2457,7 +2457,7 @@ const UserModel = {
         `UPDATE hr_profiles SET profile_image = ? WHERE user_id = ?`,
         [base64Image, user_id]
       );
-      if (isUserExists[0].company_id) {
+      if (base64Image && isUserExists[0].company_id) {
         await pool.query(
           `UPDATE companies SET logo = ? WHERE id = ?`,
           [base64Image, isUserExists[0].company_id]

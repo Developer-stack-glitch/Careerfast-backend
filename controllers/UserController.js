@@ -902,30 +902,37 @@ const updateProfileImage = async (request, response) => {
   let user_id = (request.user?.role_id !== 1 && request.user?.id)
     ? request.user.id
     : (request.body?.user_id || request.user?.id);
-  let profile_image = request.body?.profile_image;
+  const isRemove =
+    request.body?.remove === true ||
+    request.body?.remove === "true" ||
+    request.body?.profile_image === null ||
+    request.body?.profile_image === "";
+  let profile_image = isRemove ? null : request.body?.profile_image;
 
-  if (request.file) {
-    const allowedImgMimes = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"]);
-    if (!allowedImgMimes.has(request.file.mimetype)) {
-      return response.status(400).json({ message: "Invalid image format. Only JPEG, PNG, WebP, and GIF are allowed." });
-    }
-    profile_image = `data:${request.file.mimetype};base64,${request.file.buffer.toString("base64")}`;
-  } else if (typeof profile_image === "string" && profile_image.startsWith("data:")) {
-    const match = profile_image.match(/^data:([a-zA-Z0-9.+\/-]+);base64,/);
-    const allowedImgMimes = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"]);
-    if (!match || !allowedImgMimes.has(match[1].toLowerCase())) {
-      return response.status(400).json({ message: "Invalid image format. Only JPEG, PNG, WebP, and GIF are allowed." });
+  if (!isRemove) {
+    if (request.file) {
+      const allowedImgMimes = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"]);
+      if (!allowedImgMimes.has(request.file.mimetype)) {
+        return response.status(400).json({ message: "Invalid image format. Only JPEG, PNG, WebP, and GIF are allowed." });
+      }
+      profile_image = `data:${request.file.mimetype};base64,${request.file.buffer.toString("base64")}`;
+    } else if (typeof profile_image === "string" && profile_image.startsWith("data:")) {
+      const match = profile_image.match(/^data:([a-zA-Z0-9.+\/-]+);base64,/);
+      const allowedImgMimes = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"]);
+      if (!match || !allowedImgMimes.has(match[1].toLowerCase())) {
+        return response.status(400).json({ message: "Invalid image format. Only JPEG, PNG, WebP, and GIF are allowed." });
+      }
     }
   }
 
-  if (!user_id || !profile_image) {
+  if (!user_id || (!isRemove && !profile_image)) {
     return response.status(400).json({ message: "Bad Request: Missing user_id or profile_image" });
   }
 
   try {
     const result = await userModel.updateProfileImage(user_id, profile_image);
     response.status(200).send({
-      message: "Profile image updated successfully",
+      message: isRemove ? "Profile image removed successfully" : "Profile image updated successfully",
       result: result,
     });
   } catch (error) {
