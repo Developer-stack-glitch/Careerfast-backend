@@ -6,43 +6,9 @@ const UserModel = require("./UserModel");
 const LoginModel = {
   login: async (email, password, role_id) => {
     try {
-      const [checkRole] = await pool.query(
-        `SELECT role_id FROM users WHERE email = ?`,
-        [email]
-      );
-      if (!checkRole || checkRole.length === 0) {
-        throw new Error("Invalid email and password");
-      }
-
-      // If logging in via superadmin portal (role_id: 1), strictly allow ONLY superadmin (role_id: 1)
-      if (role_id == 1) {
-        if (checkRole[0].role_id !== 1) {
-          throw new Error("Access denied. Only Superadmins are authorized to login here.");
-        }
-      } else if (role_id == 3) {
-        if (checkRole[0].role_id !== 3) {
-          throw new Error("Invalid email and password");
-        }
-      } else if (checkRole[0].role_id !== 1 && role_id != checkRole[0].role_id) {
-        throw new Error("You are not allowed to login");
-      }
-
-      const query = `SELECT id, password, is_active FROM users WHERE email = ?`;
-      const [isExists] = await pool.query(query, [email]);
-      if (isExists.length == 0) throw new Error("Invalid email and password");
-      const isMatch = await verifyPassword(password, isExists[0].password);
-      if (!isMatch) throw new Error("Invalid email and password");
-      const isUserActive = (val) => {
-        if (val === null || val === undefined) return false;
-        if (Buffer.isBuffer(val)) return val[0] === 1;
-        return Number(val) === 1 || val === true || val === '1';
-      };
-
-      if (!isUserActive(isExists[0].is_active)) {
-        throw new Error("Your recruiter account has been suspended. Please contact the administrator.");
-      }
+      // Single query replaces 3 sequential round trips to users table
       const [result] = await pool.query(
-        `SELECT u.id, u.first_name, u.last_name, u.phone_code, u.phone, u.email, 
+        `SELECT u.id, u.password, u.first_name, u.last_name, u.phone_code, u.phone, u.email, 
          COALESCE(h.company_name, u.organization) AS organization, 
          u.organization_type_id,
          COALESCE(h.organization_type, o.name) AS organization_type, 
@@ -73,13 +39,46 @@ const LoginModel = {
          LEFT JOIN organization_type o ON u.organization_type_id = o.id 
          LEFT JOIN hr_profiles h ON u.id = h.user_id
          LEFT JOIN admin_permissions ap ON u.id = ap.user_id
-         WHERE u.id = ?`,
-        isExists[0].id
+         WHERE u.email = ?
+         LIMIT 1`,
+        [email]
       );
 
-      if (result && result.length > 0) {
-        result[0].is_profile_completed = UserModel.computeIsProfileCompleted(result[0]) ? 1 : 0;
+      if (!result || result.length === 0) {
+        throw new Error("Invalid email and password");
       }
+
+      const userRow = result[0];
+
+      // If logging in via superadmin portal (role_id: 1), strictly allow ONLY superadmin (role_id: 1)
+      if (role_id == 1) {
+        if (userRow.role_id !== 1) {
+          throw new Error("Access denied. Only Superadmins are authorized to login here.");
+        }
+      } else if (role_id == 3) {
+        if (userRow.role_id !== 3) {
+          throw new Error("Invalid email and password");
+        }
+      } else if (userRow.role_id !== 1 && role_id != userRow.role_id) {
+        throw new Error("You are not allowed to login");
+      }
+
+      const isMatch = await verifyPassword(password, userRow.password);
+      if (!isMatch) throw new Error("Invalid email and password");
+
+      const isUserActive = (val) => {
+        if (val === null || val === undefined) return false;
+        if (Buffer.isBuffer(val)) return val[0] === 1;
+        return Number(val) === 1 || val === true || val === '1';
+      };
+
+      if (!isUserActive(userRow.is_active)) {
+        throw new Error("Your recruiter account has been suspended. Please contact the administrator.");
+      }
+
+      // Never leak password hash outside login model
+      delete userRow.password;
+      userRow.is_profile_completed = UserModel.computeIsProfileCompleted(userRow) ? 1 : 0;
 
       return result;
     } catch (error) {

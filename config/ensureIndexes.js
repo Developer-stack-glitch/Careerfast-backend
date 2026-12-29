@@ -143,6 +143,13 @@ async function ensureDatabaseIndexes() {
 
     // Indexes on `applied_jobs`
     await ensureIndex("applied_jobs", "idx_applied_jobs_userId", "userId");
+    await ensureIndex("applied_jobs", "idx_applied_jobs_postId", "postId");
+    await ensureIndex("applied_jobs", "idx_applied_jobs_post_user", "postId, userId");
+
+    // Indexes on `user_saved_jobs`, `job_post_questions`, `user_daily_usage`
+    await ensureIndex("user_saved_jobs", "idx_usj_user_job", "user_id, job_post_id");
+    await ensureIndex("job_post_questions", "idx_jpq_post_id", "post_id");
+    await ensureIndex("user_daily_usage", "idx_udu_user_date", "user_id, usage_date");
 
     // Indexes on `user_professional`
     await ensureIndex("user_professional", "idx_user_prof_user_del", "user_id, is_deleted");

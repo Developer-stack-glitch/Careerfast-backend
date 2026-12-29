@@ -6,6 +6,21 @@ const pool = require("../config/dbConfig");
 const UserModel = require("../models/UserModel");
 const { sendCandidateWelcomeEmail, sendRecruiterWelcomeEmail } = require("../models/EmailModel");
 
+const GOOGLE_CLIENT_ID = (
+  process.env.GOOGLE_CLIENT_ID ||
+  "288981358654-vrhl2uqu61r1ju40blnk4ibde6sbnu47.apps.googleusercontent.com"
+).trim();
+const googleOAuthClient = new OAuth2Client(GOOGLE_CLIENT_ID);
+
+const GOOGLE_USER_COLUMNS = `
+  id, role_id, first_name, last_name, phone_code, phone, email,
+  organization, organization_type_id, company_id, location, headline,
+  skills, total_years, preferred_roles, career_level, additional_info,
+  profile_completion, user_type, profile_image, is_email_verified,
+  is_profile_completed, is_active, COALESCE(is_profile_active, 1) AS is_profile_active,
+  profile_deactivated_at, allocated_seats, created_date, last_login, last_active
+`;
+
 exports.googleLogin = async (req, res) => {
   try {
     const token = req.body?.token || req.body?.credential;
@@ -20,19 +35,12 @@ exports.googleLogin = async (req, res) => {
       });
     }
 
-    const clientId = (
-      process.env.GOOGLE_CLIENT_ID ||
-      "288981358654-vrhl2uqu61r1ju40blnk4ibde6sbnu47.apps.googleusercontent.com"
-    ).trim();
-
-    const client = new OAuth2Client(clientId);
-
     // Verify Google ID token
     let payload;
     try {
-      const ticket = await client.verifyIdToken({
+      const ticket = await googleOAuthClient.verifyIdToken({
         idToken: token,
-        audience: clientId,
+        audience: GOOGLE_CLIENT_ID,
       });
       payload = ticket.getPayload();
     } catch (verifyErr) {
@@ -70,9 +78,9 @@ exports.googleLogin = async (req, res) => {
     firstName = firstName.slice(0, 50);
     lastName = (lastName || "").slice(0, 50);
 
-    // Check if user exists
+    // Check if user exists (explicit columns avoid fetching multi-MB resume/banner BLOBs)
     const [existingRows] = await pool.query(
-      "SELECT * FROM users WHERE email = ? LIMIT 1",
+      `SELECT ${GOOGLE_USER_COLUMNS} FROM users WHERE email = ? LIMIT 1`,
       [email]
     );
 
@@ -146,7 +154,7 @@ exports.googleLogin = async (req, res) => {
       ]);
 
       const [newUserRows] = await pool.query(
-        "SELECT * FROM users WHERE id = ?",
+        `SELECT ${GOOGLE_USER_COLUMNS} FROM users WHERE id = ? LIMIT 1`,
         [insertResult.insertId]
       );
       user = newUserRows[0];

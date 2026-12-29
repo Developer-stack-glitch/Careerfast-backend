@@ -19,6 +19,7 @@ const safeParseField = (val) => {
 exports.getSitemapData = async (req, res) => {
   try {
     const now = Date.now();
+    res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
     if (sitemapCache && now - sitemapCacheTime < SITEMAP_CACHE_TTL) {
       return res.status(200).json({ success: true, data: sitemapCache, cached: true });
     }

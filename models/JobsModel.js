@@ -33,8 +33,60 @@ const ADMIN_STATS_CACHE_TTL = 30 * 1000; // 30s cache for admin stats to make ta
 let locationCountsCache = null;
 let locationCountsCacheTime = 0;
 
+let salaryRangeCountsCache = null;
+let salaryRangeCountsCacheTime = 0;
+const SALARY_RANGE_CACHE_TTL = 10 * 60 * 1000; // 10m
+
+let uniqueCompaniesCache = null;
+let uniqueCompaniesCacheTime = 0;
+const UNIQUE_COMPANIES_CACHE_TTL = 10 * 60 * 1000; // 10m
+
+let skillsMasterCache = null;
+let skillsMasterCacheTime = 0;
+let yearsMasterCache = null;
+let yearsMasterCacheTime = 0;
+const MASTER_CACHE_TTL = 30 * 60 * 1000; // 30m
+
+const MAX_SUGGESTION_CACHE = 500;
+const MAX_JOB_POSTS_CACHE = 250;
+
+const canonicalStringify = (obj) => {
+  if (!obj || typeof obj !== "object") return JSON.stringify(obj);
+  if (Array.isArray(obj)) return `[${obj.map(canonicalStringify).join(",")}]`;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalStringify(obj[k])}`).join(",")}}`;
+};
+
+const setBoundedMap = (map, key, value, maxSize) => {
+  if (map.has(key)) map.delete(key);
+  while (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+  map.set(key, value);
+};
+
+const invalidatePublicJobCaches = () => {
+  jobPostsCache.clear();
+  categoriesCache.clear();
+  locationCountsCache = null;
+  locationCountsCacheTime = 0;
+  salaryRangeCountsCache = null;
+  salaryRangeCountsCacheTime = 0;
+  uniqueCompaniesCache = null;
+  uniqueCompaniesCacheTime = 0;
+  topCompaniesCache = null;
+  topCompaniesCacheTime = 0;
+  homePageStatsCache = null;
+  homePageStatsCacheTime = 0;
+  trendingSearchesCache = null;
+  trendingSearchesCacheTime = 0;
+};
+
 const clearAdminStatsCache = () => {
   adminStatsCache.clear();
+  invalidatePublicJobCaches();
 };
 
 const JobsModel = {
@@ -183,6 +235,11 @@ const JobsModel = {
 
   getSalaryRangeCounts: async () => {
     try {
+      const now = Date.now();
+      if (salaryRangeCountsCache && (now - salaryRangeCountsCacheTime < SALARY_RANGE_CACHE_TTL)) {
+        return salaryRangeCountsCache;
+      }
+
       const q = `SELECT 
         COUNT(CASE WHEN ((min_salary >= 0 AND min_salary < 300000) OR (max_salary > 0 AND max_salary <= 300000) OR (min_salary <= 0 AND max_salary >= 300000)) THEN 1 END) as c1,
         COUNT(CASE WHEN ((min_salary >= 300000 AND min_salary < 600000) OR (max_salary > 300000 AND max_salary <= 600000) OR (min_salary <= 300000 AND max_salary >= 600000)) THEN 1 END) as c2,
@@ -200,7 +257,7 @@ const JobsModel = {
       const [rows] = await pool.query(q);
       const r = rows[0] || {};
 
-      return [
+      const result = [
         { label: '0-3 Lakhs', value: '0-3 Lakhs', count: r.c1 || 0 },
         { label: '3-6 Lakhs', value: '3-6 Lakhs', count: r.c2 || 0 },
         { label: '6-10 Lakhs', value: '6-10 Lakhs', count: r.c3 || 0 },
@@ -211,6 +268,9 @@ const JobsModel = {
         { label: '75-100 Lakhs', value: '75-100 Lakhs', count: r.c8 || 0 },
         { label: '1-5 Cr', value: '1-5 Cr', count: r.c9 || 0 },
       ];
+      salaryRangeCountsCache = result;
+      salaryRangeCountsCacheTime = now;
+      return result;
     } catch (error) {
       console.error("Error in getSalaryRangeCounts:", error);
       throw error;
@@ -652,7 +712,7 @@ const JobsModel = {
         await pool.query(query, [values]);
       }
 
-      if (jobPostsCache) jobPostsCache.clear();
+      invalidatePublicJobCaches();
 
       return result.affectedRows;
     } catch (error) {
@@ -1096,10 +1156,15 @@ const JobsModel = {
 
   getYears: async () => {
     try {
+      const now = Date.now();
+      if (yearsMasterCache && (now - yearsMasterCacheTime < MASTER_CACHE_TTL)) {
+        return yearsMasterCache;
+      }
       const [years] = await pool.query(
         `SELECT id, year FROM year_master ORDER BY id`
       );
-
+      yearsMasterCache = years;
+      yearsMasterCacheTime = now;
       return years;
     } catch (error) {
       throw new Error(error.message);
@@ -1108,6 +1173,10 @@ const JobsModel = {
 
   getSkills: async () => {
     try {
+      const now = Date.now();
+      if (skillsMasterCache && (now - skillsMasterCacheTime < MASTER_CACHE_TTL)) {
+        return skillsMasterCache;
+      }
       const [skills] = await pool.query(
         `SELECT
             id,
@@ -1119,6 +1188,8 @@ const JobsModel = {
         END,
         name`
       );
+      skillsMasterCache = skills;
+      skillsMasterCacheTime = now;
       return skills;
     } catch (error) {
       throw new Error(error.message);
@@ -1229,7 +1300,7 @@ const JobsModel = {
   getJobPosts: async (filters = {}) => {
     try {
       const isPublic = !filters.user_id && !filters.admin_user_id && !filters.include_stats;
-      const cacheKey = isPublic ? JSON.stringify(filters) : null;
+      const cacheKey = isPublic ? canonicalStringify(filters) : null;
       if (cacheKey && jobPostsCache.has(cacheKey)) {
         const cached = jobPostsCache.get(cacheKey);
         if (Date.now() - cached.time < JOB_POSTS_CACHE_TTL) {
@@ -1302,8 +1373,7 @@ const JobsModel = {
                           WHEN job_post.is_closed = 1 THEN 1
                           WHEN job_post.expires_at IS NOT NULL AND job_post.expires_at <= NOW() THEN 1
                           ELSE 0
-                      END AS is_closed,
-                      (SELECT COUNT(*) FROM applied_jobs WHERE applied_jobs.postId = job_post.id) AS applicants_count
+                      END AS is_closed
                   FROM
                       job_post
                   LEFT JOIN
@@ -1775,13 +1845,21 @@ const JobsModel = {
         }
       };
 
-      // Fetch all questions for the retrieved posts in a single query to avoid N+1 problem
+      // Fetch questions and applicant counts for all retrieved posts in parallel (eliminates N+1)
       let allQuestions = [];
+      const applicantCountsByPostId = {};
       if (posts.length > 0) {
         const postIds = posts.map(p => p.id);
         const questionQuery = `SELECT id, post_id, question, CASE WHEN isrequired = 1 THEN 1 ELSE 0 END AS isrequired, COALESCE(question_type, 'Short answer') AS question_type, options FROM job_post_questions WHERE post_id IN (?) ORDER BY created_at ASC`;
-        const [questionsResult] = await pool.query(questionQuery, [postIds]);
+        const countByPostQuery = `SELECT postId, COUNT(*) AS cnt FROM applied_jobs WHERE postId IN (?) GROUP BY postId`;
+        const [[questionsResult], [countsResult]] = await Promise.all([
+          pool.query(questionQuery, [postIds]),
+          pool.query(countByPostQuery, [postIds]),
+        ]);
         allQuestions = questionsResult;
+        for (const row of countsResult) {
+          applicantCountsByPostId[row.postId] = Number(row.cnt) || 0;
+        }
       }
 
       // Group questions by post_id
@@ -1818,7 +1896,7 @@ const JobsModel = {
 
         return {
           ...post,
-          applicants_count: Number(post.applicants_count) || 0,
+          applicants_count: applicantCountsByPostId[post.id] || 0,
           is_closed: Buffer.isBuffer(post.is_closed) ? post.is_closed[0] : (post.is_closed == 1 ? 1 : 0),
           date_posted: dayjs(post.created_at).tz("Asia/Kolkata").from(now),
           duration_period: safeParseArray(post.duration_period),
@@ -1854,8 +1932,7 @@ const JobsModel = {
       };
 
       if (cacheKey) {
-        if (jobPostsCache.size > 200) jobPostsCache.clear();
-        jobPostsCache.set(cacheKey, { time: Date.now(), data: responsePayload });
+        setBoundedMap(jobPostsCache, cacheKey, { time: Date.now(), data: responsePayload }, MAX_JOB_POSTS_CACHE);
       }
 
       return responsePayload;
@@ -2503,6 +2580,11 @@ const JobsModel = {
       }
 
       const filters = [];
+      const queryParams = [];
+      // Only show approved, open jobs in public keyword search
+      filters.push(`job_post.approval_status = 'approved'`);
+      filters.push(`(job_post.is_closed = 0 OR job_post.is_closed IS NULL)`);
+
       // Category filter for Jobs/Internships
       if (category && category !== "All") {
         if (category === "Internships") {
@@ -2512,30 +2594,36 @@ const JobsModel = {
         }
       }
 
-      // Keyword filter
+      // Parameterized keyword filter (prevents SQL injection)
       if (searchTerm) {
-        const words = searchTerm
+        const words = String(searchTerm)
           .toLowerCase()
-          .split(" ")
-          .filter((word) => word.length > 0);
+          .trim()
+          .split(/\s+/)
+          .filter((word) => word.length > 0)
+          .slice(0, 6);
 
         words.forEach((word) => {
+          const pattern = `%${word}%`;
           const likeFields = [
-            `LOWER(company_name) LIKE '%${word}%'`,
-            `LOWER(job_title) LIKE '%${word}%'`,
-            `LOWER(job_nature) LIKE '%${word}%'`,
-            `LOWER(workplace_type) LIKE '%${word}%'`,
-            `LOWER(work_location) LIKE '%${word}%'`,
-            `JSON_SEARCH(LOWER(job_category), 'one', '%${word}%') IS NOT NULL`,
-            `JSON_SEARCH(LOWER(skills), 'one', '%${word}%') IS NOT NULL`,
-            `LOWER(experience_type) LIKE '%${word}%'`,
-            `LOWER(salary_type) LIKE '%${word}%'`,
-            `JSON_SEARCH(LOWER(diversity_hiring), 'one', '%${word}%') IS NOT NULL`,
-            `JSON_SEARCH(LOWER(benefits), 'one', '%${word}%') IS NOT NULL`,
-            `LOWER(job_description) LIKE '%${word}%'`,
+            `LOWER(company_name) LIKE ?`,
+            `LOWER(job_title) LIKE ?`,
+            `LOWER(job_nature) LIKE ?`,
+            `LOWER(workplace_type) LIKE ?`,
+            `LOWER(work_location) LIKE ?`,
+            `JSON_SEARCH(LOWER(IF(JSON_VALID(job_category), job_category, '[]')), 'one', ?) IS NOT NULL`,
+            `JSON_SEARCH(LOWER(IF(JSON_VALID(skills), skills, '[]')), 'one', ?) IS NOT NULL`,
+            `LOWER(experience_type) LIKE ?`,
+            `LOWER(salary_type) LIKE ?`,
+            `JSON_SEARCH(LOWER(IF(JSON_VALID(diversity_hiring), diversity_hiring, '[]')), 'one', ?) IS NOT NULL`,
+            `JSON_SEARCH(LOWER(IF(JSON_VALID(benefits), benefits, '[]')), 'one', ?) IS NOT NULL`,
+            `LOWER(job_description) LIKE ?`,
           ];
 
           filters.push(`(${likeFields.join(" OR ")})`);
+          for (let i = 0; i < likeFields.length; i++) {
+            queryParams.push(pattern);
+          }
         });
       }
 
@@ -2568,8 +2656,10 @@ const JobsModel = {
                         CASE WHEN is_closed = 1 THEN 1 ELSE 0 END AS is_closed
                     FROM
                         job_post
-                    ${whereClause}`;
-      const [result] = await pool.query(query);
+                    ${whereClause}
+                    ORDER BY has_logo_priority ASC, created_at DESC
+                    LIMIT 50`;
+      const [result] = await pool.query(query, queryParams);
 
       const now = dayjs().tz("Asia/Kolkata");
 
@@ -3008,10 +3098,15 @@ const JobsModel = {
   },
 
   refreshTrendingSearches: async () => {
-    // Get all work locations for 'Job'
-    const [jobPosts] = await pool.query(
-      "SELECT work_location FROM job_post WHERE job_nature = 'Job' AND work_location IS NOT NULL"
-    );
+    // Run both aggregate queries in parallel and restrict to open approved posts
+    const [[jobPosts], [internshipPosts]] = await Promise.all([
+      pool.query(
+        "SELECT work_location FROM job_post WHERE job_nature = 'Job' AND approval_status = 'approved' AND (is_closed = 0 OR is_closed IS NULL) AND work_location IS NOT NULL"
+      ),
+      pool.query(
+        "SELECT job_category FROM job_post WHERE job_nature = 'Internship' AND approval_status = 'approved' AND (is_closed = 0 OR is_closed IS NULL) AND job_category IS NOT NULL"
+      ),
+    ]);
 
     const locationCounts = {};
     jobPosts.forEach(post => {
@@ -3036,11 +3131,6 @@ const JobsModel = {
       .sort((a, b) => b[1] - a[1])
       .slice(0, 3)
       .map(([location, count]) => ({ location: location.trim(), count }));
-
-    // Get all categories for 'Internship'
-    const [internshipPosts] = await pool.query(
-      "SELECT job_category FROM job_post WHERE job_nature = 'Internship' AND job_category IS NOT NULL"
-    );
 
     const categoryCounts = {};
     internshipPosts.forEach(post => {
@@ -3096,10 +3186,17 @@ const JobsModel = {
 
   getUniqueCompanies: async () => {
     try {
+      const now = Date.now();
+      if (uniqueCompaniesCache && (now - uniqueCompaniesCacheTime < UNIQUE_COMPANIES_CACHE_TTL)) {
+        return uniqueCompaniesCache;
+      }
       const [companies] = await pool.query(
         "SELECT DISTINCT TRIM(COALESCE(NULLIF(job_post.company_name, ''), hr_profiles.company_name)) AS company_name FROM job_post LEFT JOIN hr_profiles ON job_post.user_id = hr_profiles.user_id WHERE COALESCE(NULLIF(job_post.company_name, ''), hr_profiles.company_name) IS NOT NULL AND TRIM(COALESCE(NULLIF(job_post.company_name, ''), hr_profiles.company_name)) != '' ORDER BY company_name ASC"
       );
-      return companies.map(c => c.company_name);
+      const list = companies.map(c => c.company_name);
+      uniqueCompaniesCache = list;
+      uniqueCompaniesCacheTime = now;
+      return list;
     } catch (error) {
       throw new Error(error.message);
     }
@@ -3243,7 +3340,7 @@ const JobsModel = {
           companies: standardCompanies.slice(0, 6).map(c => ({ label: c, type: "company" })),
           locations: standardLocations.slice(0, 8).map(l => ({ label: l, type: "location" }))
         };
-        global.__suggestionCache.set(cacheKey, { timestamp: Date.now(), data: defaultData });
+        setBoundedMap(global.__suggestionCache, cacheKey, { timestamp: Date.now(), data: defaultData }, MAX_SUGGESTION_CACHE);
         return defaultData;
       }
 
@@ -3488,7 +3585,7 @@ const JobsModel = {
       await Promise.all(tasks);
 
       // Cache the result
-      global.__suggestionCache.set(cacheKey, { timestamp: Date.now(), data: suggestions });
+      setBoundedMap(global.__suggestionCache, cacheKey, { timestamp: Date.now(), data: suggestions }, MAX_SUGGESTION_CACHE);
       return suggestions;
     } catch (error) {
       throw new Error(error.message);
@@ -4139,9 +4236,14 @@ const JobsModel = {
 
   warmCache: async () => {
     try {
-      await JobsModel.getHomePageStats();
-      await JobsModel.getTrendingSearches();
-      await JobsModel.getTopCompanies(12);
+      await Promise.allSettled([
+        JobsModel.getHomePageStats(),
+        JobsModel.getTrendingSearches(),
+        JobsModel.getTopCompanies(12),
+        JobsModel.getSalaryRangeCounts(),
+        JobsModel.getLocationCounts(),
+        JobsModel.getUniqueCompanies(),
+      ]);
     } catch (_) { }
   },
 };

@@ -1091,6 +1091,7 @@ const getYears = async (request, response) => {
 const getSkills = async (request, response) => {
   try {
     const skills = await JobsModel.getSkills();
+    response.setHeader("Cache-Control", "public, max-age=600, stale-while-revalidate=1200");
     response.status(200).send({
       message: "Skills fetched successfully",
       data: skills,
@@ -1106,6 +1107,7 @@ const getSkills = async (request, response) => {
 const getJobCategories = async (request, response) => {
   try {
     const categories = await JobsModel.getJobCategories(request.query);
+    response.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
     response.status(200).send({
       message: "Job categories fetched successfully",
       data: categories,
@@ -1121,6 +1123,7 @@ const getJobCategories = async (request, response) => {
 const getSalaryRanges = async (request, response) => {
   try {
     const data = await JobsModel.getSalaryRangeCounts();
+    response.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
     response.status(200).send({
       message: "Salary ranges fetched successfully",
       data: data,
@@ -2041,6 +2044,7 @@ const getLocations = async (request, response) => {
 const getLocationCounts = async (request, response) => {
   try {
     const counts = await JobsModel.getLocationCounts();
+    response.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
     response.status(200).send({
       message: "Location counts fetched successfully",
       data: counts,
@@ -2122,6 +2126,7 @@ const getAllAppliedCandidates = async (request, response) => {
 const getHomePageStats = async (request, response) => {
   try {
     const stats = await JobsModel.getHomePageStats();
+    response.setHeader("Cache-Control", "public, max-age=180, stale-while-revalidate=600");
     response.status(200).send({
       message: "Home page stats fetched successfully",
       data: stats,
@@ -2137,6 +2142,7 @@ const getHomePageStats = async (request, response) => {
 const getTrendingSearches = async (request, response) => {
   try {
     const trending = await JobsModel.getTrendingSearches();
+    response.setHeader("Cache-Control", "public, max-age=180, stale-while-revalidate=600");
     response.status(200).send({
       message: "Trending searches fetched successfully",
       data: trending,
@@ -2153,6 +2159,7 @@ const getSearchSuggestions = async (request, response) => {
   try {
     const { q, type } = request.query;
     const suggestions = await JobsModel.getSearchSuggestions(q, type);
+    response.setHeader("Cache-Control", "public, max-age=120, stale-while-revalidate=300");
     response.status(200).send({
       message: "Suggestions fetched successfully",
       data: suggestions,
@@ -2168,6 +2175,7 @@ const getSearchSuggestions = async (request, response) => {
 const getUniqueCompanies = async (request, response) => {
   try {
     const companies = await JobsModel.getUniqueCompanies();
+    response.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
     response.status(200).send({
       message: "Companies fetched successfully",
       data: companies,
@@ -2184,6 +2192,7 @@ const getTopCompanies = async (request, response) => {
   try {
     const limit = parseInt(request.query.limit) || 12;
     const companies = await JobsModel.getTopCompanies(limit);
+    response.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
     response.status(200).send({
       message: "Top companies fetched successfully",
       data: companies,

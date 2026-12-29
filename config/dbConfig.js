@@ -9,8 +9,9 @@ const pool = mysql.createPool({
   waitForConnections: true,
   connectionLimit: 25,
   connectTimeout: 60000, // Increase timeout to 60 seconds
-  // acquireTimeout: 60000, // Increase acquire timeout
   queueLimit: 0,
+  enableKeepAlive: true,
+  keepAliveInitialDelay: 10000,
   // timezone: "Asia/Kolkata",
   dateStrings: true, // prevents JS from converting DATETIME to UTC
 });

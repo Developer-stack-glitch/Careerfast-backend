@@ -2,6 +2,7 @@ const express = require("express");
 const cors = require("cors");
 const path = require("path");
 const fs = require("fs");
+const zlib = require("zlib");
 require("dotenv").config();
 
 const Routes = require("./routes/Routes");
@@ -76,6 +77,39 @@ app.use(
 
 app.use(express.json({ limit: "20mb" }));
 app.use(express.urlencoded({ extended: true, limit: "20mb" }));
+
+// Lightweight zero-dependency gzip compression for JSON/text responses >= 1KB
+app.use((req, res, next) => {
+  const acceptEncoding = req.headers["accept-encoding"] || "";
+  if (!acceptEncoding.includes("gzip") || req.method === "HEAD") {
+    return next();
+  }
+
+  const originalJson = res.json.bind(res);
+  res.json = (body) => {
+    try {
+      if (res.headersSent) return originalJson(body);
+      const jsonStr = JSON.stringify(body);
+      if (!jsonStr || jsonStr.length < 1024) {
+        return originalJson(body);
+      }
+      zlib.gzip(Buffer.from(jsonStr, "utf8"), { level: zlib.constants.Z_BEST_SPEED }, (err, compressed) => {
+        if (err || res.headersSent) {
+          return originalJson(body);
+        }
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Vary", "Accept-Encoding");
+        res.setHeader("Content-Length", compressed.length);
+        return res.end(compressed);
+      });
+      return res;
+    } catch (_) {
+      return originalJson(body);
+    }
+  };
+  next();
+});
 
 // Apply global API rate limiting
 app.use("/api", apiLimiter);
