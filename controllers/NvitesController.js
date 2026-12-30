@@ -19,7 +19,7 @@ const NvitesController = {
         if (perms.can_contact_candidates === false) {
           return res.status(403).json({
             success: false,
-            message: "Permission Denied: Your sub-recruiter account does not have permission to send Cfast invites.",
+            message: "Permission Denied: Your sub-recruiter account does not have permission to send C-fast invites.",
           });
         }
       }
@@ -35,7 +35,7 @@ const NvitesController = {
       } = req.body;
 
       if (!jobId) {
-        return res.status(400).json({ success: false, message: "Please select an active job for the Cfast invite." });
+        return res.status(400).json({ success: false, message: "Please select an active job for the C-fast invite." });
       }
 
       if (!Array.isArray(candidateIds) || candidateIds.length === 0) {
@@ -58,7 +58,7 @@ const NvitesController = {
       console.error("NvitesController.sendNvites error:", error);
       return res.status(500).json({
         success: false,
-        message: error.message || "Failed to send Cfast invites",
+        message: error.message || "Failed to send C-fast invites",
       });
     }
   },
@@ -122,7 +122,7 @@ const NvitesController = {
       console.error("NvitesController.markNviteViewed error:", error);
       return res.status(500).json({
         success: false,
-        message: error.message || "Failed to mark Cfast invite as viewed",
+        message: error.message || "Failed to mark C-fast invite as viewed",
       });
     }
   },
@@ -189,7 +189,7 @@ const NvitesController = {
       console.error("NvitesController.resendNvite error:", error);
       return res.status(500).json({
         success: false,
-        message: error.message || "Failed to resend Cfast invite",
+        message: error.message || "Failed to resend C-fast invite",
       });
     }
   },

@@ -9,16 +9,26 @@ const UserModel = require("../models/UserModel");
 const EmailModel = require("../models/EmailModel");
 const SubRecruiterModel = require("../models/SubRecruiterModel");
 
+const createJobPreviewToken = (jobId) => {
+  if (!jobId || !process.env.JWT_SECRET) return "";
+  const key = crypto
+    .createHmac("sha256", process.env.JWT_SECRET)
+    .update(`job_preview_${jobId}`)
+    .digest("hex");
+  return Buffer.from(JSON.stringify({ id: Number(jobId), key })).toString("base64url");
+};
+
 const verifyJobPreviewToken = (jobId, token, authHeader) => {
-  if (!jobId) return false;
+  if (!jobId || !process.env.JWT_SECRET) return false;
 
   const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : authHeader;
-  const tokenToVerify = token || bearerToken;
+  const candidates = [];
+  if (token) candidates.push(token);
+  if (bearerToken && bearerToken !== token) candidates.push(bearerToken);
 
-  if (tokenToVerify) {
+  for (const tokenToVerify of candidates) {
     // 1. Check if token is a valid admin/recruiter JWT
     try {
-      if (!process.env.JWT_SECRET) return false;
       const decoded = jwt.verify(tokenToVerify, process.env.JWT_SECRET, { algorithms: ["HS256"] });
       if (decoded && decoded.id) {
         return true;
@@ -27,7 +37,6 @@ const verifyJobPreviewToken = (jobId, token, authHeader) => {
 
     // 2. Check if token is an HMAC-SHA256 signed preview token
     try {
-      if (!process.env.JWT_SECRET) return false;
       let decodedStr = '';
       try {
         decodedStr = Buffer.from(tokenToVerify, 'base64url').toString('utf8');
@@ -492,7 +501,7 @@ const jobPosting = async (request, response) => {
     expire_in_months,
   } = request.body;
 
-  const validExpireMonths = [1, 2, 3, 4, 5, 6].includes(Number(expire_in_months))
+  const validExpireMonths = [0.5, 1, 2, 3, 4, 5, 6].includes(Number(expire_in_months))
     ? Number(expire_in_months)
     : 1;
 
@@ -2444,7 +2453,7 @@ const updateJobPosting = async (request, response) => {
     expire_in_months,
   } = request.body;
 
-  const validExpireMonths = [1, 2, 3, 4, 5, 6].includes(Number(expire_in_months))
+  const validExpireMonths = [0.5, 1, 2, 3, 4, 5, 6].includes(Number(expire_in_months))
     ? Number(expire_in_months)
     : null;
 
@@ -2829,14 +2838,16 @@ const batchEnrichJobsWithRecruiterInfo = async (rawList) => {
     const countMap = new Map(activeCountRows.map(c => [c.user_id, c.count]));
 
     return rawList.map(job => {
-      if (!job.user_id) return job;
+      const previewToken = createJobPreviewToken(job.id);
+      const withPreview = previewToken ? { ...job, preview_token: previewToken } : job;
+      if (!job.user_id) return withPreview;
       const user = userMap.get(job.user_id);
       const isSuperAdmin = user?.role_id === 1;
       const fullName = user ? `${user.first_name || ''} ${user.last_name || ''}`.trim() : '';
 
       if (isSuperAdmin) {
         return {
-          ...job,
+          ...withPreview,
           recruiter_name: (job.recruiter_name && job.recruiter_name.trim()) ? job.recruiter_name : (fullName || job.recruiter_name),
           posted_by_name: fullName || job.recruiter_name,
           recruiter_email: user?.email,
@@ -2854,7 +2865,7 @@ const batchEnrichJobsWithRecruiterInfo = async (rawList) => {
       const canApprove = activeLimit === 0 || activeCount < activeLimit;
 
       return {
-        ...job,
+        ...withPreview,
         recruiter_name: (job.recruiter_name && job.recruiter_name.trim()) ? job.recruiter_name : (fullName || job.recruiter_name),
         posted_by_name: fullName || job.recruiter_name,
         recruiter_email: user?.email,

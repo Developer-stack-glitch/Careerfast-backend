@@ -176,7 +176,7 @@ const NvitesModel = {
 
     return {
       success: true,
-      message: `Successfully sent Cfast invite to ${results.length} candidate(s)!`,
+      message: `Successfully sent C-fast invite to ${results.length} candidate(s)!`,
       sentCount: results.length,
       recipients: results,
     };
@@ -596,7 +596,7 @@ const NvitesModel = {
     );
 
     if (rows.length === 0) {
-      throw new Error("Cfast invite not found or unauthorized");
+      throw new Error("C-fast invite not found or unauthorized");
     }
 
     const nvite = rows[0];

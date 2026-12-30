@@ -305,7 +305,8 @@ async function ensureDatabaseIndexes() {
     await ensureColumn("job_post", "variable_format", "VARCHAR(50) NULL");
     await ensureColumn("job_post", "bonus_amount", "DECIMAL(10,2) NULL");
     await ensureColumn("job_post", "bonus_format", "VARCHAR(50) NULL");
-    await ensureColumn("job_post", "expire_in_months", "INT NULL DEFAULT 1");
+    await ensureColumn("job_post", "expire_in_months", "DECIMAL(3,1) NULL DEFAULT 1");
+    await pool.query("ALTER TABLE job_post MODIFY COLUMN expire_in_months DECIMAL(3,1) NULL DEFAULT 1").catch(() => {});
     await ensureColumn("job_post", "expires_at", "DATETIME NULL");
     await ensureIndex("job_post", "idx_job_post_expires_at", "expires_at");
     await ensureIndex("job_post", "idx_job_post_company_name", "company_name(100)");

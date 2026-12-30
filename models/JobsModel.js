@@ -331,8 +331,10 @@ const JobsModel = {
     expire_in_months = 1
   ) => {
     try {
-      const validMonths = [1, 2, 3, 4, 5, 6].includes(Number(expire_in_months)) ? Number(expire_in_months) : 1;
-      const expiresAt = dayjs().add(validMonths, 'month').format('YYYY-MM-DD HH:mm:ss');
+      const validMonths = [0.5, 1, 2, 3, 4, 5, 6].includes(Number(expire_in_months)) ? Number(expire_in_months) : 1;
+      const expiresAt = validMonths === 0.5
+        ? dayjs().add(15, 'day').format('YYYY-MM-DD HH:mm:ss')
+        : dayjs().add(validMonths, 'month').format('YYYY-MM-DD HH:mm:ss');
 
       const query = `
       INSERT INTO job_post (
@@ -555,7 +557,7 @@ const JobsModel = {
     expire_in_months = null
   ) => {
     try {
-      const validExpireMonths = [1, 2, 3, 4, 5, 6].includes(Number(expire_in_months)) ? Number(expire_in_months) : null;
+      const validExpireMonths = [0.5, 1, 2, 3, 4, 5, 6].includes(Number(expire_in_months)) ? Number(expire_in_months) : null;
 
       const query = `
       UPDATE job_post SET
@@ -604,6 +606,7 @@ const JobsModel = {
         apply_link = ?,
         expire_in_months = COALESCE(?, expire_in_months),
         expires_at = CASE 
+          WHEN ? = 0.5 THEN DATE_ADD(COALESCE(created_at, NOW()), INTERVAL 15 DAY)
           WHEN ? IS NOT NULL THEN DATE_ADD(COALESCE(created_at, NOW()), INTERVAL ? MONTH)
           ELSE expires_at 
         END
@@ -654,6 +657,7 @@ const JobsModel = {
         google_maps_url,
         JSON.stringify(team_members),
         apply_link,
+        validExpireMonths,
         validExpireMonths,
         validExpireMonths,
         validExpireMonths,
