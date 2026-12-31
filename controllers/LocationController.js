@@ -27,6 +27,50 @@ const DEFAULT_TOP_LOCATIONS = [
   { label: "Trivandrum", value: "Trivandrum", mainText: "Trivandrum", subText: "Kerala, India", city: "Thiruvananthapuram", state: "Kerala", country: "India", isTop: true }
 ];
 
+// Comprehensive Indian cities list (A–Z) for fast 1-letter prefix autocomplete across all search areas
+const INDIAN_CITIES_AZ = [
+  "Ahmedabad", "Agra", "Ajmer", "Aligarh", "Allahabad", "Amritsar", "Aurangabad", "Ambala", "Alwar", "Anantapur",
+  "Bengaluru", "Bangalore", "Bhopal", "Bhubaneswar", "Bareilly", "Belgaum", "Bhavnagar", "Bhilai", "Bhiwandi", "Bikaner", "Bilaspur", "Bokaro",
+  "Chennai", "Coimbatore", "Chandigarh", "Cuttack", "Calicut", "Cochin", "Chhattisgarh",
+  "Delhi", "Delhi / NCR", "Dehradun", "Durgapur", "Dhanbad", "Dharwad", "Dindigul", "Davanagere", "Darbhanga", "Dewas", "Durg",
+  "Ernakulam", "Erode", "Eluru", "Etawah",
+  "Faridabad", "Firozabad", "Farrukhabad",
+  "Gurgaon", "Gurugram", "Ghaziabad", "Guwahati", "Gwalior", "Guntur", "Gorakhpur", "Gandhinagar", "Gulbarga", "Goa",
+  "Hyderabad", "Hubli", "Hubballi", "Howrah", "Haridwar", "Hisar", "Hosur", "Haldwani",
+  "Indore", "Imphal", "Itanagar", "Ichalkaranji",
+  "Jaipur", "Jalandhar", "Jodhpur", "Jamshedpur", "Jabalpur", "Jammu", "Jhansi", "Jamnagar", "Junagadh",
+  "Kolkata", "Kochi", "Kanpur", "Kurnool", "Kota", "Kolhapur", "Kozhikode", "Kakinada", "Kalyan", "Karur", "Karimnagar",
+  "Lucknow", "Ludhiana", "Latur",
+  "Mumbai", "Madurai", "Mysore", "Mysuru", "Mangalore", "Mangaluru", "Meerut", "Moradabad", "Muzaffarpur", "Malegaon", "Mathura", "Mohali",
+  "Noida", "Nagpur", "Nashik", "Navi Mumbai", "Nellore", "Nizamabad", "Nagercoil", "Nanded", "Navsari", "Nadiad",
+  "Ongole", "Ooty", "Osmanabad",
+  "Pune", "Patna", "Puducherry", "Pondicherry", "Pimpri-Chinchwad", "Panipat", "Patiala", "Panaji", "Porbandar", "Palakkad",
+  "Raipur", "Rajkot", "Ranchi", "Rourkela", "Rohtak", "Ratlam", "Rajahmundry", "Rewa", "Remote",
+  "Surat", "Salem", "Siliguri", "Solapur", "Srinagar", "Shimla", "Saharanpur", "Sagar", "Satna", "Shivamogga", "Sangli", "Sonipat",
+  "Thiruvananthapuram", "Trivandrum", "Trichy", "Tiruchirappalli", "Tiruppur", "Tirunelveli", "Thane", "Thrissur", "Tumkur", "Tirupati", "Thanjavur",
+  "Udaipur", "Ujjain", "Ulhasnagar", "Unnao",
+  "Vadodara", "Varanasi", "Vijayawada", "Visakhapatnam", "Vellore", "Vasai-Virar", "Vapi",
+  "Warangal", "Work from Home", "Wardha",
+  "Yamunanagar", "Yavatmal", "Yadgir", "Yemmiganur", "Yerraguntla", "Yellandu", "Yercaud", "Yanam",
+  "Zirakpur"
+];
+
+function getPrefixCities(q) {
+  const qLower = String(q || "").trim().toLowerCase();
+  if (!qLower) return [];
+  const matches = INDIAN_CITIES_AZ.filter((c) => c.toLowerCase().startsWith(qLower));
+  return matches.slice(0, 15).map((name) => ({
+    label: name,
+    value: name,
+    name,
+    mainText: name,
+    subText: "India",
+    city: name,
+    state: "",
+    country: "India",
+  }));
+}
+
 const PLACE_TYPES = new Set([
   'city', 'town', 'village', 'suburb', 'neighbourhood', 'locality',
   'quarter', 'city_district', 'borough', 'hamlet', 'district', 'county', 'state', 'province'
@@ -353,7 +397,7 @@ async function fetchLocationsInternal(query = "", { city = "", state = "" } = {}
     return DEFAULT_TOP_LOCATIONS;
   }
   if (q.length < 2 && !normCity) {
-    return DEFAULT_TOP_LOCATIONS;
+    return getPrefixCities(q);
   }
 
   const cacheKey = `${q.toLowerCase()}|${normCity.toLowerCase()}|${normState.toLowerCase()}`;
@@ -425,14 +469,30 @@ async function fetchLocationsInternal(query = "", { city = "", state = "" } = {}
       results = await queryNominatim(nomQuery, { state: normState });
     }
 
-    // 3. Fallback: curated default hubs (only for general city search)
+    // 3. Fallback: A–Z Indian prefix cities, then curated default hubs (only for general city search)
     if (results.length === 0 && !normCity && q) {
+      results = getPrefixCities(q);
+      if (results.length === 0) {
+        const qLower = q.toLowerCase();
+        results = DEFAULT_TOP_LOCATIONS.filter(
+          (item) =>
+            item.label.toLowerCase().startsWith(qLower) ||
+            item.mainText.toLowerCase().startsWith(qLower)
+        );
+      }
+    }
+
+    // Prioritize prefix matches first across all general city results
+    if (!normCity && q && results.length > 1) {
       const qLower = q.toLowerCase();
-      results = DEFAULT_TOP_LOCATIONS.filter(
-        (item) =>
-          item.label.toLowerCase().includes(qLower) ||
-          item.mainText.toLowerCase().includes(qLower)
-      );
+      results.sort((a, b) => {
+        const aName = String(a.name || a.mainText || a.label || "").toLowerCase();
+        const bName = String(b.name || b.mainText || b.label || "").toLowerCase();
+        const aStarts = aName.startsWith(qLower) ? 1 : 0;
+        const bStarts = bName.startsWith(qLower) ? 1 : 0;
+        if (bStarts !== aStarts) return bStarts - aStarts;
+        return 0;
+      });
     }
 
     locationCache.set(cacheKey, { timestamp: Date.now(), data: results });
